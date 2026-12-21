@@ -112,8 +112,8 @@ validate: $(PKG)
 	$(PKGTOOL) pkg_validate "$<"
 	rm -rf "$(PKG_DIR)/pkg-inspect"
 	$(PKGTOOL) pkg_extract --verbose "$<" "$(PKG_DIR)/pkg-inspect" | tee "$(PKG_DIR)/PKG-ENTRIES.txt"
-	@test -s "$(PKG_DIR)/pkg-inspect/sce_module/libc.prx" || { echo 'ERROR: FPKG omits sce_module/libc.prx' >&2; exit 1; }
-	@test -s "$(PKG_DIR)/pkg-inspect/sce_module/libSceFios2.prx" || { echo 'ERROR: FPKG omits sce_module/libSceFios2.prx' >&2; exit 1; }
+	@test -s "$(PKG_DIR)/pkg-inspect/uroot/sce_module/libc.prx" || { echo 'ERROR: extracted FPKG omits sce_module/libc.prx under uroot' >&2; exit 1; }
+	@test -s "$(PKG_DIR)/pkg-inspect/uroot/sce_module/libSceFios2.prx" || { echo 'ERROR: extracted FPKG omits sce_module/libSceFios2.prx under uroot' >&2; exit 1; }
 	@test -s "$<"
 	@echo "Validated package structure and extracted runtime modules: $<"
 
