@@ -18,6 +18,10 @@ EBOOT       := $(PKG_DIR)/eboot.bin
 ICON        := $(PKG_DIR)/sce_sys/icon0.png
 SFO         := $(PKG_DIR)/sce_sys/param.sfo
 RIGHT_SPRX  := $(PKG_DIR)/sce_sys/about/right.sprx
+SCE_MODULE_DIR := $(TOOLCHAIN)/samples/piglet/sce_module
+SCE_MODULE_NAMES := libc.prx libSceFios2.prx
+PKG_MODULES := $(addprefix $(PKG_DIR)/sce_module/,$(SCE_MODULE_NAMES))
+GP4_FILES   := eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(addprefix sce_module/,$(SCE_MODULE_NAMES))
 GP4         := $(PKG_DIR)/Project.gp4
 PKG         := $(PKG_DIR)/$(CONTENT_ID).pkg
 
@@ -43,6 +47,8 @@ check-toolchain:
 	@test -x "$(TOOLCHAIN)/bin/linux/create-gp4" || { echo 'ERROR: create-gp4 is missing or not executable' >&2; exit 1; }
 	@test -x "$(PKGTOOL)" || { echo 'ERROR: PkgTool.Core is missing or not executable' >&2; exit 1; }
 	@test -f "$(TOOLCHAIN)/samples/piglet/sce_sys/about/right.sprx" || { echo 'ERROR: OpenOrbis right.sprx package asset is missing' >&2; exit 1; }
+	@test -s "$(SCE_MODULE_DIR)/libc.prx" || { echo 'ERROR: OpenOrbis libc.prx runtime module is missing' >&2; exit 1; }
+	@test -s "$(SCE_MODULE_DIR)/libSceFios2.prx" || { echo 'ERROR: OpenOrbis libSceFios2.prx runtime module is missing' >&2; exit 1; }
 	@$(CC) --version | head -n 1
 	@$(CXX) --version | head -n 1
 	@$(LD) --version | head -n 1
@@ -71,6 +77,11 @@ $(RIGHT_SPRX): $(TOOLCHAIN)/samples/piglet/sce_sys/about/right.sprx
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 
+$(PKG_DIR)/sce_module/%.prx: $(SCE_MODULE_DIR)/%.prx
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+	test -s "$@"
+
 $(OBJECT): src/main.cpp | check-toolchain
 	@mkdir -p "$(@D)"
 	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
@@ -84,9 +95,11 @@ $(EBOOT): $(ELF) | check-toolchain
 
 eboot: prepare $(EBOOT)
 
-$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX)
+$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES)
 	cd "$(PKG_DIR)" && "$(CREATE_GP4)" -out=Project.gp4 --content-id=$(CONTENT_ID) --files \
-		"eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png"
+		"$(GP4_FILES)"
+	@grep -Fq 'sce_module/libc.prx' "$@" || { echo 'ERROR: GP4 omits sce_module/libc.prx' >&2; exit 1; }
+	@grep -Fq 'sce_module/libSceFios2.prx' "$@" || { echo 'ERROR: GP4 omits sce_module/libSceFios2.prx' >&2; exit 1; }
 
 $(PKG): $(GP4)
 	cd "$(PKG_DIR)" && "$(PKGTOOL)" pkg_build Project.gp4 .
@@ -97,8 +110,12 @@ package: $(PKG)
 
 validate: $(PKG)
 	$(PKGTOOL) pkg_validate "$<"
+	rm -rf "$(PKG_DIR)/pkg-inspect"
+	$(PKGTOOL) pkg_extract --verbose "$<" "$(PKG_DIR)/pkg-inspect" | tee "$(PKG_DIR)/PKG-ENTRIES.txt"
+	@test -s "$(PKG_DIR)/pkg-inspect/sce_module/libc.prx" || { echo 'ERROR: FPKG omits sce_module/libc.prx' >&2; exit 1; }
+	@test -s "$(PKG_DIR)/pkg-inspect/sce_module/libSceFios2.prx" || { echo 'ERROR: FPKG omits sce_module/libSceFios2.prx' >&2; exit 1; }
 	@test -s "$<"
-	@echo "Validated package structure: $<"
+	@echo "Validated package structure and extracted runtime modules: $<"
 
 clean:
 	rm -rf build

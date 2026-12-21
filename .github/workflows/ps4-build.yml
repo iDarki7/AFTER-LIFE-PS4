@@ -149,5 +149,7 @@ jobs:
             build/package/IV0000-AFLS00001_00-CITYOFSHADOWS000.pkg
             build/package/SHA256SUMS
             build/package/SDL2-source.sha256
+            build/package/Project.gp4
+            build/package/PKG-ENTRIES.txt
           if-no-files-found: error
           retention-days: 30
