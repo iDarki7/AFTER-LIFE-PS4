@@ -1,222 +1,284 @@
+#include "engine/software_renderer.hpp"
+#include "world/city_world.hpp"
+
 #include <SDL2/SDL.h>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
 
 namespace {
 
-constexpr int kScreenWidth = 1280;
-constexpr int kScreenHeight = 720;
-constexpr float kCityBlock = 600.0f;
-constexpr float kWalkSpeed = 230.0f;
-constexpr int kQuitButton = 9;  // Options button in the OpenOrbis SDL sample map.
+constexpr int kOutputWidth = 1280;
+constexpr int kOutputHeight = 720;
+constexpr int kRenderWidth = 640;
+constexpr int kRenderHeight = 360;
+constexpr int kRunButton = 19;      // DualShock 4 R2 in OpenOrbis SDL's PS4 map.
+constexpr int kInteractButton = 2; // Square: contextual interaction.
+constexpr int kExitButton = 9;      // Options.
 
-struct InputState {
-    float stickX = 0.0f;
-    float stickY = 0.0f;
-    bool up = false;
-    bool down = false;
-    bool left = false;
-    bool right = false;
+struct FrameInput {
+    float moveX = 0.0f;
+    float moveY = 0.0f;
+    float lookX = 0.0f;
+    float lookY = 0.0f;
+    bool run = false;
+    bool interactPressed = false;
     bool quit = false;
 };
 
-struct Color {
-    Uint8 r;
-    Uint8 g;
-    Uint8 b;
-};
-
-void SetColor(SDL_Renderer* renderer, Color color) {
-    SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255);
+void Rect(std::vector<uint32_t>& pixels, int width, int height,
+          int x, int y, int w, int h, uint32_t color) {
+    const int x0 = std::max(0, x), y0 = std::max(0, y);
+    const int x1 = std::min(width, x + w), y1 = std::min(height, y + h);
+    for (int py = y0; py < y1; ++py) {
+        std::fill(pixels.begin() + static_cast<size_t>(py) * width + x0,
+                  pixels.begin() + static_cast<size_t>(py) * width + x1, color);
+    }
 }
 
-void FillRect(SDL_Renderer* renderer, float x, float y, int width, int height, Color color) {
-    SDL_Rect rect{static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), width, height};
-    SetColor(renderer, color);
-    SDL_RenderFillRect(renderer, &rect);
+const uint8_t* Glyph(char c) {
+    static const uint8_t blank[7] = {};
+    static const uint8_t font[40][7] = {
+        {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30}, {14,17,16,16,16,17,14},
+        {30,17,17,17,17,17,30}, {31,16,16,30,16,16,31}, {31,16,16,30,16,16,16},
+        {14,17,16,23,17,17,15}, {17,17,17,31,17,17,17}, {14,4,4,4,4,4,14},
+        {7,2,2,2,18,18,12}, {17,18,20,24,20,18,17}, {16,16,16,16,16,16,31},
+        {17,27,21,21,17,17,17}, {17,25,21,19,17,17,17}, {14,17,17,17,17,17,14},
+        {30,17,17,30,16,16,16}, {14,17,17,17,21,18,13}, {30,17,17,30,20,18,17},
+        {15,16,16,14,1,1,30}, {31,4,4,4,4,4,4}, {17,17,17,17,17,17,14},
+        {17,17,17,17,17,10,4}, {17,17,17,21,21,21,10}, {17,17,10,4,10,17,17},
+        {17,17,10,4,4,4,4}, {31,1,2,4,8,16,31},
+        {14,17,19,21,25,17,14}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31},
+        {30,1,1,14,1,1,30}, {2,6,10,18,31,2,2}, {31,16,16,30,1,1,30},
+        {14,16,16,30,17,17,14}, {31,1,2,4,8,8,8}, {14,17,17,14,17,17,14},
+        {14,17,17,15,1,1,14}, {0,4,4,0,4,4,0}, {0,0,0,31,0,0,0},
+        {0,0,0,0,0,4,4}, {0,0,4,0,4,0,0}
+    };
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    if (c >= 'A' && c <= 'Z') return font[c - 'A'];
+    if (c >= '0' && c <= '9') return font[26 + c - '0'];
+    if (c == ':') return font[36];
+    if (c == '-') return font[37];
+    if (c == '.') return font[38];
+    if (c == '/') return font[39];
+    return blank;
 }
 
-void DrawBuilding(SDL_Renderer* renderer, int tileX, int tileY, float cameraX, float cameraY) {
-    const float originX = static_cast<float>(tileX) * kCityBlock;
-    const float originY = static_cast<float>(tileY) * kCityBlock;
-    const float screenX = originX - cameraX + kScreenWidth * 0.5f;
-    const float screenY = originY - cameraY + kScreenHeight * 0.5f;
-
-    // A stable integer hash gives each block a repeatable silhouette and color.
-    const std::uint32_t seed = static_cast<std::uint32_t>(tileX) * 73856093u ^
-                               static_cast<std::uint32_t>(tileY) * 19349663u;
-    const int inset = 76 + static_cast<int>((seed >> 4) % 34);
-    const int side = 600 - inset * 2;
-    const int heightHint = static_cast<int>((seed >> 11) % 30);
-    const Color wall{static_cast<Uint8>(32 + heightHint / 3),
-                     static_cast<Uint8>(35 + heightHint / 4),
-                     static_cast<Uint8>(48 + heightHint / 2)};
-
-    FillRect(renderer, screenX + inset, screenY + inset, side, side, {18, 22, 31});
-    FillRect(renderer, screenX + inset + 8, screenY + inset + 8, side - 16, side - 16, wall);
-
-    // Sparse lit windows give the quiet blocks a little life without textures.
-    const Color windowColor{static_cast<Uint8>(72 + (seed % 30)),
-                            static_cast<Uint8>(94 + ((seed >> 5) % 34)),
-                            static_cast<Uint8>(112 + ((seed >> 9) % 42))};
-    for (int row = 0; row < 4; ++row) {
-        for (int column = 0; column < 4; ++column) {
-            if (((seed >> ((row + column) % 16)) + row * 3 + column) % 3 == 0) {
-                FillRect(renderer, screenX + inset + 35 + column * 58,
-                         screenY + inset + 32 + row * 58, 20, 28, windowColor);
+void Text(std::vector<uint32_t>& pixels, int width, int height, int x, int y,
+          const std::string& value, uint32_t color, int scale = 1) {
+    int penX = x;
+    for (char c : value) {
+        const uint8_t* glyph = Glyph(c);
+        for (int row = 0; row < 7; ++row) {
+            for (int col = 0; col < 5; ++col) {
+                if ((glyph[row] & (1u << (4 - col))) != 0)
+                    Rect(pixels, width, height, penX + col * scale, y + row * scale, scale, scale, color);
             }
         }
+        penX += 6 * scale;
     }
 }
 
-void DrawCity(SDL_Renderer* renderer, float cameraX, float cameraY, float playerX, float playerY) {
-    SetColor(renderer, {14, 18, 27});
-    SDL_RenderClear(renderer);
-
-    // The dark bands between blocks are streets; thin lines mark their edges.
-    const int firstX = static_cast<int>(std::floor((cameraX - kScreenWidth * 0.5f) / kCityBlock)) - 1;
-    const int lastX = static_cast<int>(std::floor((cameraX + kScreenWidth * 0.5f) / kCityBlock)) + 1;
-    const int firstY = static_cast<int>(std::floor((cameraY - kScreenHeight * 0.5f) / kCityBlock)) - 1;
-    const int lastY = static_cast<int>(std::floor((cameraY + kScreenHeight * 0.5f) / kCityBlock)) + 1;
-
-    for (int y = firstY; y <= lastY; ++y) {
-        for (int x = firstX; x <= lastX; ++x) {
-            DrawBuilding(renderer, x, y, cameraX, cameraY);
-        }
-    }
-
-    SetColor(renderer, {44, 49, 60});
-    for (int x = firstX; x <= lastX + 1; ++x) {
-        const int screenX = static_cast<int>(std::lround(x * kCityBlock - cameraX + kScreenWidth * 0.5f));
-        SDL_RenderDrawLine(renderer, screenX, 0, screenX, kScreenHeight);
-    }
-    for (int y = firstY; y <= lastY + 1; ++y) {
-        const int screenY = static_cast<int>(std::lround(y * kCityBlock - cameraY + kScreenHeight * 0.5f));
-        SDL_RenderDrawLine(renderer, 0, screenY, kScreenWidth, screenY);
-    }
-
-    // Player marker stays centered while the city scrolls underneath the camera.
-    const int playerScreenX = static_cast<int>(std::lround(playerX - cameraX + kScreenWidth * 0.5f));
-    const int playerScreenY = static_cast<int>(std::lround(playerY - cameraY + kScreenHeight * 0.5f));
-    FillRect(renderer, static_cast<float>(playerScreenX - 12), static_cast<float>(playerScreenY - 12), 24, 24, {5, 8, 15});
-    FillRect(renderer, static_cast<float>(playerScreenX - 8), static_cast<float>(playerScreenY - 8), 16, 16, {229, 83, 118});
-    SetColor(renderer, {255, 192, 140});
-    SDL_RenderDrawLine(renderer, playerScreenX, playerScreenY, playerScreenX + 12, playerScreenY - 11);
-    SDL_RenderDrawLine(renderer, playerScreenX + 12, playerScreenY - 11, playerScreenX + 8, playerScreenY - 10);
-    SDL_RenderDrawLine(renderer, playerScreenX + 12, playerScreenY - 11, playerScreenX + 11, playerScreenY - 7);
-
-    // Minimal HUD: edge bars and a small moving-input meter.
-    FillRect(renderer, 30.0f, 28.0f, 220, 4, {73, 80, 94});
-    FillRect(renderer, 30.0f, 28.0f, 74, 4, {229, 83, 118});
-    FillRect(renderer, 30.0f, 40.0f, 9, 9, {255, 192, 140});
-    FillRect(renderer, 47.0f, 40.0f, 5, 9, {115, 127, 145});
-    FillRect(renderer, 58.0f, 40.0f, 5, 9, {115, 127, 145});
+float Axis(SDL_Joystick* joystick, int axis) {
+    if (!joystick || axis >= SDL_JoystickNumAxes(joystick)) return 0.0f;
+    float value = static_cast<float>(SDL_JoystickGetAxis(joystick, axis)) / 32767.0f;
+    if (std::fabs(value) < 0.17f) return 0.0f;
+    const float remapped = (std::fabs(value) - 0.17f) / 0.83f;
+    return std::copysign(remapped, value);
 }
 
-void UpdateInput(InputState& input) {
+bool Button(SDL_Joystick* joystick, int button) {
+    return joystick && button < SDL_JoystickNumButtons(joystick) && SDL_JoystickGetButton(joystick, button) != 0;
+}
+
+FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
+    FrameInput input;
     SDL_Event event;
+    static bool up = false, down = false, left = false, right = false;
+    static bool keyRun = false, keyInteract = false;
     while (SDL_PollEvent(&event) != 0) {
-        if (event.type == SDL_QUIT) {
-            input.quit = true;
-        } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+        if (event.type == SDL_QUIT) input.quit = true;
+        if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
             const bool pressed = event.type == SDL_KEYDOWN;
             switch (event.key.keysym.sym) {
                 case SDLK_ESCAPE: input.quit = pressed; break;
-                case SDLK_UP: case SDLK_w: input.up = pressed; break;
-                case SDLK_DOWN: case SDLK_s: input.down = pressed; break;
-                case SDLK_LEFT: case SDLK_a: input.left = pressed; break;
-                case SDLK_RIGHT: case SDLK_d: input.right = pressed; break;
-                default: break;
-            }
-        } else if (event.type == SDL_JOYAXISMOTION && event.jaxis.axis < 2) {
-            float value = static_cast<float>(event.jaxis.value) / 32767.0f;
-            if (std::fabs(value) < 0.16f) value = 0.0f;
-            if (event.jaxis.axis == 0) input.stickX = value;
-            if (event.jaxis.axis == 1) input.stickY = value;
-        } else if (event.type == SDL_JOYBUTTONDOWN || event.type == SDL_JOYBUTTONUP) {
-            const bool pressed = event.type == SDL_JOYBUTTONDOWN;
-            switch (event.jbutton.button) {
-                case 9: input.quit = pressed; break;  // Options.
-                case 13: input.up = pressed; break;
-                case 14: input.down = pressed; break;
-                case 15: input.left = pressed; break;
-                case 16: input.right = pressed; break;
+                case SDLK_w: case SDLK_UP: up = pressed; break;
+                case SDLK_s: case SDLK_DOWN: down = pressed; break;
+                case SDLK_a: case SDLK_LEFT: left = pressed; break;
+                case SDLK_d: case SDLK_RIGHT: right = pressed; break;
+                case SDLK_LSHIFT: case SDLK_RSHIFT: keyRun = pressed; break;
+                case SDLK_e: keyInteract = pressed; break;
                 default: break;
             }
         }
     }
+    SDL_JoystickUpdate();
+    input.moveX = Axis(joystick, 0) + (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
+    input.moveY = -Axis(joystick, 1) + (up ? 1.0f : 0.0f) - (down ? 1.0f : 0.0f);
+    input.lookX = Axis(joystick, 4);
+    input.lookY = Axis(joystick, 5);
+    const bool interactNow = Button(joystick, kInteractButton) || keyInteract;
+    input.interactPressed = interactNow && !previousInteract;
+    previousInteract = interactNow;
+    input.run = Button(joystick, kRunButton) || Button(joystick, 12) || keyRun;
+    input.quit = input.quit || Button(joystick, kExitButton);
+    const float magnitude = std::sqrt(input.moveX * input.moveX + input.moveY * input.moveY);
+    if (magnitude > 1.0f) { input.moveX /= magnitude; input.moveY /= magnitude; }
+    return input;
+}
+
+void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& player,
+             const afterlife::CityWorld& world, const afterlife::Interactable* nearby,
+             const std::string& message, float fps) {
+    std::vector<uint32_t>& pixels = renderer.MutablePixels();
+    Rect(pixels, renderer.Width(), renderer.Height(), 10, 10, 332, 56, 0xd9151b22u);
+    Text(pixels, renderer.Width(), renderer.Height(), 18, 17, "AFTER LIFE  CITY OF SHADOWS", 0xffe5d2b4u, 1);
+    Text(pixels, renderer.Width(), renderer.Height(), 18, 32, "LS MOVE  RS LOOK  R2 RUN", 0xffd5dde1u, 1);
+    Text(pixels, renderer.Width(), renderer.Height(), 18, 44, "OPTIONS EXIT", 0xffd5dde1u, 1);
+
+    char fpsText[32];
+    std::snprintf(fpsText, sizeof(fpsText), "FPS %02d", static_cast<int>(fps + 0.5f));
+    Rect(pixels, renderer.Width(), renderer.Height(), renderer.Width() - 86, 12, 76, 22, 0xc9151b22u);
+    Text(pixels, renderer.Width(), renderer.Height(), renderer.Width() - 78, 19, fpsText, 0xffe5d2b4u, 1);
+
+    if (nearby) {
+        Rect(pixels, renderer.Width(), renderer.Height(), 10, renderer.Height() - 42, 310, 30, 0xe0151b22u);
+        Text(pixels, renderer.Width(), renderer.Height(), 18, renderer.Height() - 32, nearby->label, 0xffffd38eu, 1);
+    } else if (!message.empty()) {
+        Rect(pixels, renderer.Width(), renderer.Height(), 10, renderer.Height() - 42, 310, 30, 0xe0151b22u);
+        Text(pixels, renderer.Width(), renderer.Height(), 18, renderer.Height() - 32, message, 0xffffd38eu, 1);
+    }
+    Text(pixels, renderer.Width(), renderer.Height(), 10, renderer.Height() - 10, world.SceneName(), 0xffe0e5e6u, 1);
+    (void)player;
 }
 
 }  // namespace
 
 int main(int, char**) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
+        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-
     SDL_JoystickEventState(SDL_ENABLE);
-    SDL_Joystick* controller = nullptr;
-    if (SDL_NumJoysticks() > 0) {
-        controller = SDL_JoystickOpen(0);
-    }
+    SDL_Joystick* controller = SDL_NumJoysticks() > 0 ? SDL_JoystickOpen(0) : nullptr;
 
     SDL_Window* window = SDL_CreateWindow("AFTER LIFE: CITY OF SHADOWS",
-                                          SDL_WINDOWPOS_UNDEFINED,
-                                          SDL_WINDOWPOS_UNDEFINED,
-                                          kScreenWidth, kScreenHeight, 0);
-    if (window == nullptr) {
-        if (controller != nullptr) SDL_JoystickClose(controller);
+        SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, kOutputWidth, kOutputHeight, 0);
+    if (!window) {
+        std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        if (controller) SDL_JoystickClose(controller);
         SDL_Quit();
         return 2;
     }
-
-    SDL_Surface* surface = SDL_GetWindowSurface(window);
-    SDL_Renderer* renderer = surface == nullptr ? nullptr : SDL_CreateSoftwareRenderer(surface);
-    if (renderer == nullptr) {
+    SDL_Surface* display = SDL_GetWindowSurface(window);
+    SDL_Surface* frame = SDL_CreateRGBSurfaceWithFormat(0, kRenderWidth, kRenderHeight, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!display || !frame) {
+        std::fprintf(stderr, "SDL surface creation failed: %s\n", SDL_GetError());
+        if (frame) SDL_FreeSurface(frame);
         SDL_DestroyWindow(window);
-        if (controller != nullptr) SDL_JoystickClose(controller);
+        if (controller) SDL_JoystickClose(controller);
         SDL_Quit();
         return 3;
     }
 
-    InputState input;
-    float playerX = 0.0f;
-    float playerY = 0.0f;
-    float cameraX = 0.0f;
-    float cameraY = 0.0f;
-    Uint32 previousTicks = SDL_GetTicks();
-
-    while (!input.quit) {
-        UpdateInput(input);
-        const Uint32 now = SDL_GetTicks();
-        float deltaSeconds = static_cast<float>(now - previousTicks) / 1000.0f;
-        previousTicks = now;
-        deltaSeconds = std::min(deltaSeconds, 0.05f);
-
-        float moveX = input.stickX + (input.right ? 1.0f : 0.0f) - (input.left ? 1.0f : 0.0f);
-        float moveY = input.stickY + (input.down ? 1.0f : 0.0f) - (input.up ? 1.0f : 0.0f);
-        const float magnitude = std::sqrt(moveX * moveX + moveY * moveY);
-        if (magnitude > 1.0f) {
-            moveX /= magnitude;
-            moveY /= magnitude;
-        }
-
-        playerX += moveX * kWalkSpeed * deltaSeconds;
-        playerY += moveY * kWalkSpeed * deltaSeconds;
-        cameraX += (playerX - cameraX) * std::min(1.0f, deltaSeconds * 7.0f);
-        cameraY += (playerY - cameraY) * std::min(1.0f, deltaSeconds * 7.0f);
-
-        DrawCity(renderer, cameraX, cameraY, playerX, playerY);
-        SDL_RenderPresent(renderer);
-        SDL_UpdateWindowSurface(window);
-        SDL_Delay(16);
+    afterlife::SoftwareRenderer renderer(kRenderWidth, kRenderHeight);
+    const bool loaded = renderer.LoadTextures("/app0/assets/textures") || renderer.LoadTextures("assets/textures");
+    if (!loaded) {
+        std::fprintf(stderr, "Could not load city materials from /app0/assets/textures.\n");
+        SDL_FreeSurface(frame);
+        SDL_DestroyWindow(window);
+        if (controller) SDL_JoystickClose(controller);
+        SDL_Quit();
+        return 4;
     }
 
-    SDL_DestroyRenderer(renderer);
+    afterlife::CityWorld world;
+    afterlife::Player player;
+    float cameraYaw = 0.0f;
+    float cameraPitch = 0.12f;
+    float smoothX = player.position.x;
+    float smoothZ = player.position.z;
+    bool previousInteract = false;
+    Uint32 previousTicks = SDL_GetTicks();
+    Uint32 fpsStart = previousTicks;
+    unsigned fpsFrames = 0;
+    float shownFps = 0.0f;
+    std::string message;
+    Uint32 messageUntil = 0;
+
+    while (true) {
+        const Uint32 frameStarted = SDL_GetTicks();
+        FrameInput input = ReadInput(controller, previousInteract);
+        if (input.quit) break;
+        const Uint32 now = SDL_GetTicks();
+        float dt = static_cast<float>(now - previousTicks) / 1000.0f;
+        previousTicks = now;
+        dt = std::min(dt, 0.08f);
+
+        cameraYaw += input.lookX * dt * 1.9f;
+        cameraPitch = afterlife::Clamp(cameraPitch - input.lookY * dt * 0.9f, -0.08f, 0.42f);
+        const float forwardX = std::sin(cameraYaw), forwardZ = -std::cos(cameraYaw);
+        const float rightX = std::cos(cameraYaw), rightZ = std::sin(cameraYaw);
+        float moveX = rightX * input.moveX + forwardX * input.moveY;
+        float moveZ = rightZ * input.moveX + forwardZ * input.moveY;
+        const float moveAmount = std::sqrt(moveX * moveX + moveZ * moveZ);
+        if (moveAmount > 1.0f) { moveX /= moveAmount; moveZ /= moveAmount; }
+        const float speed = input.run ? 4.25f : 2.35f;
+        player.speed = moveAmount * speed;
+        world.MovePlayer(player, {moveX * player.speed * dt, 0.0f, moveZ * player.speed * dt});
+        if (moveAmount > 0.08f) player.yaw = std::atan2(moveX, -moveZ);
+        if (player.speed > 0.05f) player.gait += dt * (input.run ? 10.5f : 7.0f);
+
+        const float follow = 1.0f - std::exp(-7.5f * dt);
+        smoothX = afterlife::Lerp(smoothX, player.position.x, follow);
+        smoothZ = afterlife::Lerp(smoothZ, player.position.z, follow);
+        afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
+        std::vector<const afterlife::Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
+        afterlife::Mesh playerMesh = world.BuildPlayerMesh(player);
+        meshes.push_back(&playerMesh);
+        renderer.Render(meshes, camera);
+
+        const afterlife::Interactable* nearby = world.NearestInteractable(player.position);
+        if (input.interactPressed && nearby) {
+            if (world.Activate(nearby, player)) {
+                cameraYaw = player.yaw;
+                smoothX = player.position.x;
+                smoothZ = player.position.z;
+                message = world.IsInside() ? "APARTMENT INTERIOR" : "BACK ON THE STREET";
+                messageUntil = now + 1800;
+            } else {
+                message = "BUS ROUTE 04 - RIVERSIDE / OLD SOUQ";
+                messageUntil = now + 2400;
+            }
+        }
+        if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps);
+        else DrawHud(renderer, player, world, nearby, "", shownFps);
+
+        if (SDL_MUSTLOCK(frame)) SDL_LockSurface(frame);
+        std::memcpy(frame->pixels, renderer.Pixels().data(), renderer.Pixels().size() * sizeof(uint32_t));
+        if (SDL_MUSTLOCK(frame)) SDL_UnlockSurface(frame);
+        display = SDL_GetWindowSurface(window);
+        if (display) {
+            SDL_BlitScaled(frame, nullptr, display, nullptr);
+            SDL_UpdateWindowSurface(window);
+        }
+        ++fpsFrames;
+        if (now - fpsStart >= 1000) {
+            shownFps = static_cast<float>(fpsFrames) * 1000.0f / static_cast<float>(now - fpsStart);
+            fpsFrames = 0;
+            fpsStart = now;
+        }
+        const Uint32 frameElapsed = SDL_GetTicks() - frameStarted;
+        if (frameElapsed < 33) SDL_Delay(33 - frameElapsed);
+    }
+
+    SDL_FreeSurface(frame);
     SDL_DestroyWindow(window);
-    if (controller != nullptr) SDL_JoystickClose(controller);
+    if (controller) SDL_JoystickClose(controller);
     SDL_Quit();
     return 0;
 }

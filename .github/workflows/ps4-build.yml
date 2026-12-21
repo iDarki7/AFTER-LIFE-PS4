@@ -99,6 +99,9 @@ jobs:
           mkdir -p build/package
           sha256sum "$archive" | tee build/package/SDL2-source.sha256
 
+      - name: Smoke-test the world, collisions, interactions and software renderer on the host
+        run: make test-engine
+
       - name: Verify provisioned toolchain
         run: make check-toolchain
 

@@ -1,0 +1,217 @@
+#include "software_renderer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+
+namespace afterlife {
+namespace {
+
+uint16_t ReadU16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+uint32_t ReadU32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+float Edge(float ax, float ay, float bx, float by, float px, float py) {
+    return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+}
+
+uint8_t Channel(uint32_t color, int shift) { return static_cast<uint8_t>((color >> shift) & 0xffu); }
+uint32_t Pack(uint8_t r, uint8_t g, uint8_t b) {
+    return 0xff000000u | (static_cast<uint32_t>(r) << 16) |
+           (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+}
+uint8_t ScaleChannel(uint8_t value, float scale) {
+    return static_cast<uint8_t>(Clamp(static_cast<float>(value) * scale, 0.0f, 255.0f));
+}
+
+}  // namespace
+
+SoftwareRenderer::SoftwareRenderer(int width, int height)
+    : width_(width), height_(height),
+      color_(static_cast<size_t>(width) * height),
+      depth_(static_cast<size_t>(width) * height) {}
+
+bool SoftwareRenderer::LoadBmp(Texture& texture, const std::string& path) {
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file) return false;
+    uint8_t header[54]{};
+    file.read(reinterpret_cast<char*>(header), sizeof(header));
+    if (!file || header[0] != 'B' || header[1] != 'M' || ReadU32(header + 30) != 0) return false;
+    const uint32_t pixelOffset = ReadU32(header + 10);
+    const int32_t width = static_cast<int32_t>(ReadU32(header + 18));
+    const int32_t signedHeight = static_cast<int32_t>(ReadU32(header + 22));
+    const uint16_t planes = ReadU16(header + 26);
+    const uint16_t bitsPerPixel = ReadU16(header + 28);
+    if (width < 1 || signedHeight == 0 || planes != 1 || (bitsPerPixel != 24 && bitsPerPixel != 32)) return false;
+    const int height = signedHeight < 0 ? -signedHeight : signedHeight;
+    if (width > 4096 || height > 4096) return false;
+    const int bytesPerPixel = bitsPerPixel / 8;
+    const int stride = ((width * bytesPerPixel + 3) / 4) * 4;
+    std::vector<uint8_t> row(static_cast<size_t>(stride));
+    texture.width = width;
+    texture.height = height;
+    texture.pixels.resize(static_cast<size_t>(width) * height);
+    file.seekg(pixelOffset, std::ios::beg);
+    for (int y = 0; y < height; ++y) {
+        file.read(reinterpret_cast<char*>(row.data()), stride);
+        if (!file) return false;
+        const int dstY = signedHeight < 0 ? y : height - 1 - y;
+        for (int x = 0; x < width; ++x) {
+            const uint8_t* px = &row[static_cast<size_t>(x) * bytesPerPixel];
+            texture.pixels[static_cast<size_t>(dstY) * width + x] = Pack(px[2], px[1], px[0]);
+        }
+    }
+    return true;
+}
+
+bool SoftwareRenderer::LoadTextures(const std::string& directory) {
+    static const char* names[] = {
+        "asphalt.bmp", "paving.bmp", "brick.bmp", "limestone.bmp", "glass.bmp", "metal.bmp",
+        "wood.bmp", "shirt.bmp", "trousers.bmp", "shoes.bmp", "skin.bmp", "foliage.bmp", "roadpaint.bmp", "sign.bmp"
+    };
+    for (size_t i = 0; i < textures_.size(); ++i) {
+        std::string path = directory;
+        if (!path.empty() && path[path.size() - 1] != '/') path += '/';
+        path += names[i];
+        if (!LoadBmp(textures_[i], path)) return false;
+    }
+    return true;
+}
+
+uint32_t SoftwareRenderer::Sample(Material material, float u, float v) const {
+    const Texture& texture = textures_[static_cast<size_t>(material)];
+    if (texture.width == 0 || texture.height == 0) return Pack(255, 0, 255);
+    u -= std::floor(u);
+    v -= std::floor(v);
+    int x = static_cast<int>(u * texture.width);
+    int y = static_cast<int>((1.0f - v) * texture.height);
+    x = std::max(0, std::min(texture.width - 1, x));
+    y = std::max(0, std::min(texture.height - 1, y));
+    return texture.pixels[static_cast<size_t>(y) * texture.width + x];
+}
+
+void SoftwareRenderer::DrawTriangle(const Triangle& triangle, Vec3 right, Vec3 cameraUp, Vec3 forward,
+                                    float focal, float centerX, float centerY) {
+    constexpr float kNear = 0.12f;
+    constexpr float kFar = 250.0f;
+    CameraVertex input[3];
+    for (int i = 0; i < 3; ++i) {
+        const Vec3 relative = triangle.v[i].position;
+        input[i] = {Dot(relative, right), Dot(relative, cameraUp), Dot(relative, forward),
+                    triangle.v[i].uv.x, triangle.v[i].uv.y, triangle.v[i].light};
+    }
+
+    // Clip against the near plane before perspective division.
+    CameraVertex polygon[4];
+    int count = 0;
+    CameraVertex previous = input[2];
+    bool previousInside = previous.z >= kNear;
+    for (int i = 0; i < 3; ++i) {
+        const CameraVertex current = input[i];
+        const bool currentInside = current.z >= kNear;
+        if (currentInside != previousInside) {
+            const float t = (kNear - previous.z) / (current.z - previous.z);
+            polygon[count++] = {
+                Lerp(previous.x, current.x, t), Lerp(previous.y, current.y, t), kNear,
+                Lerp(previous.u, current.u, t), Lerp(previous.v, current.v, t),
+                Lerp(previous.light, current.light, t)
+            };
+        }
+        if (currentInside) polygon[count++] = current;
+        previous = current;
+        previousInside = currentInside;
+    }
+    if (count < 3) return;
+
+    ScreenVertex projected[4];
+    for (int i = 0; i < count; ++i) {
+        if (polygon[i].z > kFar) return;
+        const float inverseZ = 1.0f / polygon[i].z;
+        projected[i] = {centerX + polygon[i].x * focal * inverseZ,
+                        centerY - polygon[i].y * focal * inverseZ,
+                        polygon[i].z, polygon[i].u, polygon[i].v, polygon[i].light};
+    }
+    for (int i = 1; i < count - 1; ++i) Rasterize(projected[0], projected[i], projected[i + 1], triangle.material);
+}
+
+void SoftwareRenderer::Rasterize(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
+                                 Material material) {
+    ++submitted_;
+    const float area = Edge(a.x, a.y, b.x, b.y, c.x, c.y);
+    if (std::fabs(area) < 0.0001f) return;
+    const int minX = std::max(0, static_cast<int>(std::floor(std::min(a.x, std::min(b.x, c.x)))));
+    const int maxX = std::min(width_ - 1, static_cast<int>(std::ceil(std::max(a.x, std::max(b.x, c.x)))));
+    const int minY = std::max(0, static_cast<int>(std::floor(std::min(a.y, std::min(b.y, c.y)))));
+    const int maxY = std::min(height_ - 1, static_cast<int>(std::ceil(std::max(a.y, std::max(b.y, c.y)))));
+    if (minX > maxX || minY > maxY) return;
+    ++rasterized_;
+
+    const float aq = 1.0f / a.z, bq = 1.0f / b.z, cq = 1.0f / c.z;
+    const float auq = a.u * aq, buq = b.u * bq, cuq = c.u * cq;
+    const float avq = a.v * aq, bvq = b.v * bq, cvq = c.v * cq;
+    const float alq = a.light * aq, blq = b.light * bq, clq = c.light * cq;
+    for (int y = minY; y <= maxY; ++y) {
+        const float py = static_cast<float>(y) + 0.5f;
+        for (int x = minX; x <= maxX; ++x) {
+            const float px = static_cast<float>(x) + 0.5f;
+            const float wa = Edge(b.x, b.y, c.x, c.y, px, py) / area;
+            const float wb = Edge(c.x, c.y, a.x, a.y, px, py) / area;
+            const float wc = 1.0f - wa - wb;
+            if (wa < -0.0001f || wb < -0.0001f || wc < -0.0001f) continue;
+            const float q = wa * aq + wb * bq + wc * cq;
+            if (q <= 0.0f) continue;
+            const float z = 1.0f / q;
+            const size_t index = static_cast<size_t>(y) * width_ + x;
+            if (z >= depth_[index]) continue;
+            const float u = (wa * auq + wb * buq + wc * cuq) / q;
+            const float v = (wa * avq + wb * bvq + wc * cvq) / q;
+            const float light = Clamp((wa * alq + wb * blq + wc * clq) / q, 0.25f, 1.28f);
+            uint32_t texel = Sample(material, u, v);
+            const float fog = Clamp((z - 40.0f) / 65.0f, 0.0f, 0.58f);
+            const float shade = light;
+            const uint8_t fogR = 116, fogG = 139, fogB = 152;
+            const uint8_t r = static_cast<uint8_t>(ScaleChannel(Channel(texel, 16), shade) * (1.0f - fog) + fogR * fog);
+            const uint8_t g = static_cast<uint8_t>(ScaleChannel(Channel(texel, 8), shade) * (1.0f - fog) + fogG * fog);
+            const uint8_t blue = static_cast<uint8_t>(ScaleChannel(Channel(texel, 0), shade) * (1.0f - fog) + fogB * fog);
+            color_[index] = Pack(r, g, blue);
+            depth_[index] = z;
+        }
+    }
+}
+
+void SoftwareRenderer::Render(const std::vector<const Mesh*>& meshes, const Camera& camera) {
+    std::fill(color_.begin(), color_.end(), Pack(117, 143, 160));
+    std::fill(depth_.begin(), depth_.end(), 100000.0f);
+    submitted_ = 0;
+    rasterized_ = 0;
+    const Vec3 forward = Normalize(camera.forward);
+    const Vec3 right = Normalize(Cross(forward, {0.0f, 1.0f, 0.0f}));
+    const Vec3 cameraUp = Normalize(Cross(right, forward));
+    const float focal = static_cast<float>(height_) / (2.0f * std::tan(DegreesToRadians(camera.verticalFov) * 0.5f));
+    const float centerX = width_ * 0.5f;
+    const float centerY = height_ * 0.5f;
+
+    for (const Mesh* mesh : meshes) {
+        if (!mesh) continue;
+        if (mesh->radius > 0.0f && DistanceSquared(mesh->center, camera.position) >
+                                       (250.0f + mesh->radius) * (250.0f + mesh->radius)) continue;
+        for (const Triangle& source : mesh->triangles) {
+            if (!mesh->twoSided) {
+                const Vec3 edgeA = source.v[1].position - source.v[0].position;
+                const Vec3 edgeB = source.v[2].position - source.v[0].position;
+                const Vec3 normal = Cross(edgeA, edgeB);
+                const Vec3 center = (source.v[0].position + source.v[1].position + source.v[2].position) / 3.0f;
+                if (Dot(normal, camera.position - center) <= 0.0f) continue;
+            }
+            Triangle cameraTriangle = source;
+            for (Vertex& vertex : cameraTriangle.v) vertex.position = vertex.position - camera.position;
+            DrawTriangle(cameraTriangle, right, cameraUp, forward, focal, centerX, centerY);
+        }
+    }
+}
+
+}  // namespace afterlife

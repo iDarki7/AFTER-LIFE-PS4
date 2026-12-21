@@ -12,7 +12,9 @@ PKGTOOL     := $(TOOLCHAIN)/bin/linux/PkgTool.Core
 CREATE_FSELF:= $(TOOLCHAIN)/bin/linux/create-fself
 CREATE_GP4  := $(TOOLCHAIN)/bin/linux/create-gp4
 PKG_DIR     := build/package
-OBJECT      := build/main.o
+CPP_SOURCES := $(shell find src -name '*.cpp' -print | sort)
+CPP_OBJECTS := $(patsubst src/%.cpp,build/%.o,$(CPP_SOURCES))
+CPP_HEADERS := $(shell find src -name '*.hpp' -print | sort)
 ELF         := build/main.elf
 EBOOT       := $(PKG_DIR)/eboot.bin
 ICON        := $(PKG_DIR)/sce_sys/icon0.png
@@ -21,7 +23,10 @@ RIGHT_SPRX  := $(PKG_DIR)/sce_sys/about/right.sprx
 SCE_MODULE_DIR := $(TOOLCHAIN)/samples/piglet/sce_module
 SCE_MODULE_NAMES := libc.prx libSceFios2.prx
 PKG_MODULES := $(addprefix $(PKG_DIR)/sce_module/,$(SCE_MODULE_NAMES))
-GP4_FILES   := eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(addprefix sce_module/,$(SCE_MODULE_NAMES))
+ASSET_NAMES := asphalt paving brick limestone glass metal wood shirt trousers shoes skin foliage roadpaint sign
+ASSET_FILES := $(addprefix assets/textures/,$(addsuffix .bmp,$(ASSET_NAMES)))
+ASSET_STAMP := build/assets/.generated
+GP4_FILES   := eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(addprefix sce_module/,$(SCE_MODULE_NAMES)) $(ASSET_FILES)
 GP4         := $(PKG_DIR)/Project.gp4
 PKG         := $(PKG_DIR)/$(CONTENT_ID).pkg
 
@@ -34,9 +39,9 @@ LIBS        := -lSDL2 -lSceUserService -lSceVideoOut -lSceAudioOut \
 LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
                -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
-.PHONY: all check-toolchain prepare eboot package validate clean
+.PHONY: all check-toolchain prepare eboot package validate test-engine clean
 
-all: validate
+all: test-engine validate
 
 check-toolchain:
 	@test -n "$(TOOLCHAIN)" || { echo 'ERROR: OO_PS4_TOOLCHAIN is not set' >&2; exit 1; }
@@ -54,7 +59,23 @@ check-toolchain:
 	@$(LD) --version | head -n 1
 	@echo "OpenOrbis root: $(TOOLCHAIN)"
 
-prepare: check-toolchain $(ICON) $(SFO) $(RIGHT_SPRX)
+test-engine: $(ASSET_STAMP)
+	@mkdir -p build
+	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/engine_smoke.cpp \
+		src/engine/software_renderer.cpp src/world/city_world.cpp -o build/engine-smoke
+	build/engine-smoke
+
+HOST_CXX ?= c++
+
+prepare: check-toolchain $(ICON) $(SFO) $(RIGHT_SPRX) $(ASSET_STAMP)
+
+$(ASSET_STAMP): scripts/generate_assets.py
+	python3 scripts/generate_assets.py
+	@mkdir -p "$(@D)"
+	@touch "$@"
+
+$(ASSET_FILES): $(ASSET_STAMP)
+	@test -s "$@" || { echo "ERROR: generated city texture is missing: $@" >&2; exit 1; }
 
 $(ICON): scripts/generate_icon.py
 	python3 scripts/generate_icon.py "$@"
@@ -82,12 +103,12 @@ $(PKG_DIR)/sce_module/%.prx: $(SCE_MODULE_DIR)/%.prx
 	cp "$<" "$@"
 	test -s "$@"
 
-$(OBJECT): src/main.cpp | check-toolchain
+$(CPP_OBJECTS): build/%.o: src/%.cpp $(CPP_HEADERS) | check-toolchain
 	@mkdir -p "$(@D)"
 	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
 
-$(ELF): $(OBJECT) check-toolchain
-	$(LD) "$<" -o "$@" $(LDFLAGS)
+$(ELF): $(CPP_OBJECTS) | check-toolchain
+	$(LD) $(CPP_OBJECTS) -o "$@" $(LDFLAGS)
 
 $(EBOOT): $(ELF) | check-toolchain
 	$(CREATE_FSELF) -in=$(abspath $(ELF)) -out=$(abspath $(PKG_DIR)/main.oelf) \
@@ -95,7 +116,7 @@ $(EBOOT): $(ELF) | check-toolchain
 
 eboot: prepare $(EBOOT)
 
-$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES)
+$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES) $(ASSET_FILES)
 	cd "$(PKG_DIR)" && "$(CREATE_GP4)" -out=Project.gp4 --content-id=$(CONTENT_ID) --files \
 		"$(GP4_FILES)"
 	@grep -Fq 'sce_module/libc.prx' "$@" || { echo 'ERROR: GP4 omits sce_module/libc.prx' >&2; exit 1; }
@@ -114,8 +135,11 @@ validate: $(PKG)
 	$(PKGTOOL) pkg_extract --verbose "$<" "$(PKG_DIR)/pkg-inspect" | tee "$(PKG_DIR)/PKG-ENTRIES.txt"
 	@test -s "$(PKG_DIR)/pkg-inspect/uroot/sce_module/libc.prx" || { echo 'ERROR: extracted FPKG omits sce_module/libc.prx under uroot' >&2; exit 1; }
 	@test -s "$(PKG_DIR)/pkg-inspect/uroot/sce_module/libSceFios2.prx" || { echo 'ERROR: extracted FPKG omits sce_module/libSceFios2.prx under uroot' >&2; exit 1; }
+	@for texture in $(notdir $(ASSET_FILES)); do \
+		test -s "$(PKG_DIR)/pkg-inspect/uroot/assets/textures/$$texture" || { echo "ERROR: extracted FPKG omits texture $$texture" >&2; exit 1; }; \
+	done
 	@test -s "$<"
-	@echo "Validated package structure and extracted runtime modules: $<"
+	@echo "Validated FPKG structure, extracted runtime modules and all city textures: $<"
 
 clean:
 	rm -rf build
