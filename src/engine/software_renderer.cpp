@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 
 namespace afterlife {
 namespace {
@@ -36,35 +35,51 @@ SoftwareRenderer::SoftwareRenderer(int width, int height)
       depth_(static_cast<size_t>(width) * height) {}
 
 bool SoftwareRenderer::LoadBmp(Texture& texture, const std::string& path) {
-    std::ifstream file(path.c_str(), std::ios::binary);
+    FILE* file = std::fopen(path.c_str(), "rb");
     if (!file) return false;
     uint8_t header[54]{};
-    file.read(reinterpret_cast<char*>(header), sizeof(header));
-    if (!file || header[0] != 'B' || header[1] != 'M' || ReadU32(header + 30) != 0) return false;
+    if (std::fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        header[0] != 'B' || header[1] != 'M' || ReadU32(header + 30) != 0) {
+        std::fclose(file);
+        return false;
+    }
     const uint32_t pixelOffset = ReadU32(header + 10);
     const int32_t width = static_cast<int32_t>(ReadU32(header + 18));
     const int32_t signedHeight = static_cast<int32_t>(ReadU32(header + 22));
     const uint16_t planes = ReadU16(header + 26);
     const uint16_t bitsPerPixel = ReadU16(header + 28);
-    if (width < 1 || signedHeight == 0 || planes != 1 || (bitsPerPixel != 24 && bitsPerPixel != 32)) return false;
+    if (width < 1 || signedHeight == 0 || signedHeight == INT32_MIN || planes != 1 ||
+        (bitsPerPixel != 24 && bitsPerPixel != 32)) {
+        std::fclose(file);
+        return false;
+    }
     const int height = signedHeight < 0 ? -signedHeight : signedHeight;
-    if (width > 4096 || height > 4096) return false;
+    if (width > 4096 || height > 4096) {
+        std::fclose(file);
+        return false;
+    }
     const int bytesPerPixel = bitsPerPixel / 8;
     const int stride = ((width * bytesPerPixel + 3) / 4) * 4;
     std::vector<uint8_t> row(static_cast<size_t>(stride));
     texture.width = width;
     texture.height = height;
     texture.pixels.resize(static_cast<size_t>(width) * height);
-    file.seekg(pixelOffset, std::ios::beg);
+    if (std::fseek(file, static_cast<long>(pixelOffset), SEEK_SET) != 0) {
+        std::fclose(file);
+        return false;
+    }
     for (int y = 0; y < height; ++y) {
-        file.read(reinterpret_cast<char*>(row.data()), stride);
-        if (!file) return false;
+        if (std::fread(row.data(), 1, static_cast<size_t>(stride), file) != static_cast<size_t>(stride)) {
+            std::fclose(file);
+            return false;
+        }
         const int dstY = signedHeight < 0 ? y : height - 1 - y;
         for (int x = 0; x < width; ++x) {
             const uint8_t* px = &row[static_cast<size_t>(x) * bytesPerPixel];
             texture.pixels[static_cast<size_t>(dstY) * width + x] = Pack(px[2], px[1], px[0]);
         }
     }
+    std::fclose(file);
     return true;
 }
 
