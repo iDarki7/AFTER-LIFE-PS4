@@ -25,6 +25,7 @@ SCE_MODULE_NAMES := libc.prx libSceFios2.prx
 PKG_MODULES := $(addprefix $(PKG_DIR)/sce_module/,$(SCE_MODULE_NAMES))
 ASSET_NAMES := asphalt paving brick limestone glass metal wood shirt trousers shoes skin foliage roadpaint sign
 ASSET_FILES := $(addprefix assets/textures/,$(addsuffix .bmp,$(ASSET_NAMES)))
+PKG_ASSETS  := $(addprefix $(PKG_DIR)/,$(ASSET_FILES))
 ASSET_STAMP := build/assets/.generated
 GP4_FILES   := eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(addprefix sce_module/,$(SCE_MODULE_NAMES)) $(ASSET_FILES)
 GP4         := $(PKG_DIR)/Project.gp4
@@ -103,6 +104,11 @@ $(PKG_DIR)/sce_module/%.prx: $(SCE_MODULE_DIR)/%.prx
 	cp "$<" "$@"
 	test -s "$@"
 
+$(PKG_DIR)/assets/textures/%.bmp: assets/textures/%.bmp $(ASSET_STAMP)
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+	test -s "$@"
+
 $(CPP_OBJECTS): build/%.o: src/%.cpp $(CPP_HEADERS) | check-toolchain
 	@mkdir -p "$(@D)"
 	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
@@ -116,7 +122,7 @@ $(EBOOT): $(ELF) | check-toolchain
 
 eboot: prepare $(EBOOT)
 
-$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES) $(ASSET_FILES)
+$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES) $(PKG_ASSETS)
 	cd "$(PKG_DIR)" && "$(CREATE_GP4)" -out=Project.gp4 --content-id=$(CONTENT_ID) --files \
 		"$(GP4_FILES)"
 	@grep -Fq 'sce_module/libc.prx' "$@" || { echo 'ERROR: GP4 omits sce_module/libc.prx' >&2; exit 1; }
