@@ -65,6 +65,7 @@ test-engine: $(ASSET_STAMP)
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/engine_smoke.cpp \
 		src/engine/software_renderer.cpp src/world/city_world.cpp -o build/engine-smoke
 	build/engine-smoke
+	python3 -m unittest tests/test_gp4_directories.py -v
 
 HOST_CXX ?= c++
 
@@ -122,9 +123,10 @@ $(EBOOT): $(ELF) | check-toolchain
 
 eboot: prepare $(EBOOT)
 
-$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES) $(PKG_ASSETS)
+$(GP4): $(EBOOT) $(ICON) $(SFO) $(RIGHT_SPRX) $(PKG_MODULES) $(PKG_ASSETS) scripts/ensure_gp4_directories.py
 	cd "$(PKG_DIR)" && "$(CREATE_GP4)" -out=Project.gp4 --content-id=$(CONTENT_ID) --files \
 		"$(GP4_FILES)"
+	python3 scripts/ensure_gp4_directories.py "$@"
 	@grep -Fq 'sce_module/libc.prx' "$@" || { echo 'ERROR: GP4 omits sce_module/libc.prx' >&2; exit 1; }
 	@grep -Fq 'sce_module/libSceFios2.prx' "$@" || { echo 'ERROR: GP4 omits sce_module/libSceFios2.prx' >&2; exit 1; }
 
