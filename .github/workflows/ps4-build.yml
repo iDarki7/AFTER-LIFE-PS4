@@ -31,12 +31,29 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang-18 lld-18 make curl ca-certificates tar
+            clang-18 lld-18 make curl ca-certificates tar build-essential perl
 
       - name: Install the .NET 10 SDK for PkgTool
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # pinned v4 action
         with:
           dotnet-version: 10.0.x
+
+      - name: Build isolated OpenSSL 1.1 compatibility runtime for PkgTool
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/openssl-1.1.1w"
+          prefix="$RUNNER_TEMP/openssl-1.1.1w-install"
+          git clone --depth 1 --branch OpenSSL_1_1_1w https://github.com/openssl/openssl.git "$source_dir"
+          git -C "$source_dir" checkout --detach e04bd3433fd84e1861bf258ea37928d9845e6a86
+          test "$(git -C "$source_dir" rev-parse HEAD)" = e04bd3433fd84e1861bf258ea37928d9845e6a86
+          cd "$source_dir"
+          ./Configure --prefix="$prefix" --openssldir="$prefix/ssl" --libdir=lib shared no-tests linux-x86_64
+          make -j"$(nproc)"
+          make install_sw
+          test -s "$prefix/lib/libssl.so.1.1"
+          test -s "$prefix/lib/libcrypto.so.1.1"
+          echo "LD_LIBRARY_PATH=$prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 
       - name: Download and verify OpenOrbis v0.5.4
         shell: bash
