@@ -18,20 +18,25 @@ The city is procedurally authored geometry and original generated materials, not
 - **Right stick:** orbit camera.
 - **R2:** run.
 - **Square:** interact at a highlighted door or the bus-stop notice.
-- **Options:** exit.
-- **WASD / arrows, Shift, E, Escape:** keyboard fallback for development builds.
+- **Options button (SDL-PS4 button 9):** open/close the pause menu. It no longer exits the process.
+- **D-pad up/down + Cross:** navigate/resume/restart the district; Circle resumes.
+- **WASD / arrows, Shift, E, P, Enter, Backspace, Escape:** keyboard fallback for development builds. Escape is the only normal app-exit path.
 
 ## Rendering technology and constraints
 
-The current slice uses a small native CPU triangle rasterizer, presented through the already launch-tested SDL2 PS4 window-surface path. It performs perspective projection, near-plane clipping, back-face/frustum/chunk culling, perspective-correct UV interpolation, and a software depth test. The framebuffer is rendered internally at 640x360 and scaled to a 1280x720 presentation surface. This is real 3D geometry, not a 2D map, but the software path is a compatibility-first stepping stone and is not expected to match commercial PS4-era fidelity.
+The current slice still uses a CPU triangle rasterizer at 640x360, then scales the framebuffer to a 1280x720 SDL window surface. It is not an acceptable final renderer and it does **not** use the PS4 GPU.
 
-I inspected the OpenOrbis v0.5.4 graphics path before selecting this renderer:
+The user's first physical test on PS4 Slim / FW 12.02 / GoldHEN reports about 5 FPS, poor image quality, and CE-34878-0 after pressing the controller's “START”/menu button. No PS4 crash dump or backtrace was supplied to the workspace, so the exact machine-code fault cannot yet be attributed. Source inspection found a concrete risky behavior: SDL-PS4 maps the DS4 OPTIONS control to joystick button 9, and this game previously mapped that held button straight to `quit`, immediately entering SDL/window/controller teardown. The code now treats OPTIONS as a rising-edge pause-menu action instead, adds basic menu navigation/restart, and logs averaged update/render/present timings plus triangle counts. This removes the direct menu-button-to-teardown path; it does not prove that teardown caused CE-34878-0. The new build must be retested on the console.
 
-- The toolchain includes EGL and OpenGL ES 2.0 headers, `Pigletv2VSH` imports, and an official Piglet sample. That sample creates an EGL context and uses Sony precompiled WebKit shader blobs; it is a proven reference, but not a drop-in custom-material engine.
-- The pinned OpenOrbis SDL-PS4 port's accelerated PS4 renderer explicitly returns `NULL` and tells applications to use its software renderer.
-- A separate community GL test compiles custom GLSL by loading `libSceShaccVSH.sprx` and patching Piglet at hard-coded offsets for a much older firmware (4.74). I did not reuse those firmware-specific patches or assume they work on 12.02. No safe, documented, version-matched custom-shader compilation path has been established for this project's current SDK/firmware workflow.
+Initial performance diagnosis: there is no GPU work in the render loop. The CPU performs per-triangle transforms/clipping and per-covered-pixel barycentric, depth, texture, fog, and shading math, then SDL scales and copies the whole frame. A fresh sandbox host run of the software renderer alone measured about 29 ms/frame at 640x360 for the initial district camera (about 34 FPS on this host); it is not a PS4 measurement. The new on-device telemetry separates world/update, CPU render, and presentation time so the next console test can identify the dominant share rather than infer it from total FPS.
 
-Therefore this first rendering implementation chooses the known SDL-compatible software path rather than risking the working launch/package foundation on unsupported shader-module patching. Hardware GLES/Piglet remains a research path if a safe 12.02-compatible shader pipeline can be demonstrated. This software renderer does **not** use the PS4 GPU; stable 30 FPS is not established.
+GPU API research for this toolchain:
+
+- OpenOrbis v0.5.4 includes EGL and GLES2 headers and an official `samples/piglet` application. It creates an EGL window/context through Piglet (`libScePigletv2VSH`) and renders using GPU draw calls and texture sampling. This makes **Piglet + EGL + OpenGL ES 2.0** the most grounded GPU path for this homebrew toolchain.
+- The sample's shaders are Sony PSSL binaries retrieved from `libScePrecompiledShaders`; it does not show a portable GLES `glShaderSource` shader compiler workflow. Its demonstrated texturing shader has fixed attributes/uniforms, so it is not yet proven to support this engine's full 3D material pipeline.
+- The SDL-PS4 accelerated renderer is a stub, not a usable GPU backend. A community GLES test enables custom shader compilation by patching Piglet at hard-coded 4.74-era offsets and loading `libSceShaccVSH.sprx`; that firmware-specific patch is not safe to apply on 12.02 without validation. The checked OpenOrbis source has no Vulkan headers or sample, so Vulkan is not a justified target here.
+
+The renderer therefore needs an incremental replacement, not another software-renderer quality pass: first add a small Piglet/EGL GPU validation using only the documented sample path and safe resource sizing, then prove a 12.02-compatible shader/asset pipeline before migrating the district. GPU acceleration and 30 FPS remain unverified until the test FPKG runs on the physical PS4.
 
 ## Build and validation
 
@@ -50,11 +55,12 @@ make validate
 ## Evidence and testing status
 
 - **Previous baseline:** the user reports commit `1c3d6c55ea8f3a82b5c83fe758443f8b998471f3` installed and launched on a physical PS4 Slim, firmware 12.02, GoldHEN. That confirms the old test application and its FPKG/runtime-module packaging.
-- **This 3D slice:** host-side renderer/world compilation and a headless scene-render smoke test pass. A host benchmark of one district view averaged about 27 ms per 640x360 frame on this sandbox's CPU; that is not a PS4 measurement and does not demonstrate the 30 FPS target.
-- **Automated FPKG build:** pending for this development revision until its GitHub Actions run completes.
-- **Physical install, launch, controls, visual review, memory use and frame-rate test:** not yet performed for the new 3D build.
+- **This 3D slice:** host smoke tests pass. A fresh host benchmark measured about 29 ms for the software render stage alone at 640x360; not a console result.
+- **Physical test (user-reported):** PS4 Slim, FW 12.02, GoldHEN, 500GB HDD; about 5 FPS and CE-34878-0 after pressing the controller menu/“START” button. No crash dump/backtrace was available for exact fault attribution. The revised pause handling and stage telemetry are not yet tested on hardware.
+- **Automated FPKG build:** the prior city-slice Actions run completed native compilation, FPKG validation/extraction, and artifact upload. Rebuild the current pause-menu/diagnostic changes before installation.
+- **Memory use:** not measured on-console. The upcoming retest should record cold launch, idle-in-world, and movement metrics as well as the logged stage timings.
 
-Only the previous baseline is currently confirmed on hardware. The next physical retest must install the new artifact, confirm the 3D district starts, exercise movement/camera/collision/interactions and the apartment entry/exit, and measure frame rate during movement through the street. Do not treat CI or the desktop benchmark as proof of console performance.
+The user-reported crash path is removed from controller menu input, but that does not establish the exact CE-34878-0 fault or guarantee stability. Do not update the PS4 firmware. Do not treat CI or desktop timings as proof of console performance.
 
 ## Reproducible build inputs
 

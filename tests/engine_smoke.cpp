@@ -1,3 +1,4 @@
+#include "engine/input_state.hpp"
 #include "engine/software_renderer.hpp"
 #include "world/city_world.hpp"
 
@@ -7,6 +8,13 @@
 
 int main() {
     using namespace afterlife;
+
+    ButtonEdge menuAction;
+    assert(!menuAction.Pressed(false));
+    assert(menuAction.Pressed(true));
+    assert(!menuAction.Pressed(true));
+    assert(!menuAction.Pressed(false));
+    assert(menuAction.Pressed(true));
 
     CityWorld world;
     Player player;
