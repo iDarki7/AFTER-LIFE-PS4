@@ -82,13 +82,43 @@ jobs:
         run: make check-toolchain
 
       - name: Compile native PS4 executable
-        run: make eboot
+        shell: bash
+        run: |
+          set +e
+          make eboot 2>&1 | tee "$RUNNER_TEMP/eboot-build.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ $result -ne 0 ]]; then
+            detail=$(tail -n 24 "$RUNNER_TEMP/eboot-build.log" | paste -sd ' ' -)
+            echo "::error title=make eboot failed::$detail"
+            exit "$result"
+          fi
 
       - name: Build PS4 FPKG
-        run: make package
+        shell: bash
+        run: |
+          set +e
+          make package 2>&1 | tee "$RUNNER_TEMP/package-build.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ $result -ne 0 ]]; then
+            detail=$(tail -n 24 "$RUNNER_TEMP/package-build.log" | paste -sd ' ' -)
+            echo "::error title=make package failed::$detail"
+            exit "$result"
+          fi
 
       - name: Validate package structure and record digest
-        run: make validate
+        shell: bash
+        run: |
+          set +e
+          make validate 2>&1 | tee "$RUNNER_TEMP/package-validation.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ $result -ne 0 ]]; then
+            detail=$(tail -n 24 "$RUNNER_TEMP/package-validation.log" | paste -sd ' ' -)
+            echo "::error title=make validate failed::$detail"
+            exit "$result"
+          fi
 
       - name: Upload validated FPKG artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
