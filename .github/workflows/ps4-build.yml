@@ -18,7 +18,6 @@ jobs:
     name: OpenOrbis build and FPKG validation
     runs-on: ubuntu-24.04
     env:
-      OO_PS4_TOOLCHAIN: ${{ runner.temp }}/openorbis/OpenOrbis/PS4Toolchain
       DOTNET_ROLL_FORWARD: Major
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
 
@@ -50,11 +49,13 @@ jobs:
             --output "$archive"
           echo '3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  '"$archive" | sha256sum --check --strict
           tar -xzf "$archive" -C "$RUNNER_TEMP/openorbis"
-          test -f "$OO_PS4_TOOLCHAIN/link.x"
-          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
-          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4"
-          test -x "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
-          echo "OpenOrbis root: $OO_PS4_TOOLCHAIN"
+          toolchain_root="$RUNNER_TEMP/openorbis/OpenOrbis/PS4Toolchain"
+          test -f "$toolchain_root/link.x"
+          test -x "$toolchain_root/bin/linux/create-fself"
+          test -x "$toolchain_root/bin/linux/create-gp4"
+          test -x "$toolchain_root/bin/linux/PkgTool.Core"
+          echo "OO_PS4_TOOLCHAIN=$toolchain_root" >> "$GITHUB_ENV"
+          echo "OpenOrbis root: $toolchain_root"
 
       - name: Add pinned SDL2 PS4 port
         shell: bash
@@ -74,7 +75,8 @@ jobs:
           mkdir -p "$OO_PS4_TOOLCHAIN/include" "$OO_PS4_TOOLCHAIN/lib"
           cp -a "${header%/SDL2/SDL.h}/SDL2" "$OO_PS4_TOOLCHAIN/include/"
           cp "$library" "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
-          sha256sum "$archive" | tee "$RUNNER_TEMP/sdl2-source.sha256"
+          mkdir -p build/package
+          sha256sum "$archive" | tee build/package/SDL2-source.sha256
 
       - name: Verify provisioned toolchain
         run: make check-toolchain
@@ -95,6 +97,6 @@ jobs:
           path: |
             build/package/IV0000-AFLS00001_00-CITYOFSHADOWS000.pkg
             build/package/SHA256SUMS
-            ${{ runner.temp }}/sdl2-source.sha256
+            build/package/SDL2-source.sha256
           if-no-files-found: error
           retention-days: 30
