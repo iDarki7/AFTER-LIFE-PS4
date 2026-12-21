@@ -24,7 +24,7 @@ PKG         := $(PKG_DIR)/$(CONTENT_ID).pkg
 TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
                 -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include \
                 -isystem $(TOOLCHAIN)/include/c++/v1 -I$(TOOLCHAIN)/include
-CXXFLAGS    := $(TARGET_FLAGS) -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti
+CXXFLAGS    := $(TARGET_FLAGS) -D_POSIX_C_SOURCE=200809L -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti
 LIBS        := -lSDL2 -lSceUserService -lSceVideoOut -lSceAudioOut \
                -lScePad -lSceSysmodule -lkernel -lc++ -lc
 LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
