@@ -166,7 +166,7 @@ void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& pla
     Rect(pixels, renderer.Width(), renderer.Height(), 10, 10, 332, 56, 0xd9151b22u);
     Text(pixels, renderer.Width(), renderer.Height(), 18, 17, "AFTER LIFE  CITY OF SHADOWS", 0xffe5d2b4u, 1);
     Text(pixels, renderer.Width(), renderer.Height(), 18, 32, "LS MOVE  RS LOOK  R2 RUN", 0xffd5dde1u, 1);
-    Text(pixels, renderer.Width(), renderer.Height(), 18, 44, "OPTIONS EXIT", 0xffd5dde1u, 1);
+    Text(pixels, renderer.Width(), renderer.Height(), 18, 44, "OPTIONS MENU", 0xffd5dde1u, 1);
 
     char fpsText[32];
     std::snprintf(fpsText, sizeof(fpsText), "FPS %02d", static_cast<int>(fps + 0.5f));
