@@ -1,7 +1,7 @@
 #include "city_world.hpp"
 
 #include <algorithm>
-#include <cmath>
+#include <math.h>
 #include <cstdint>
 #include <utility>
 
@@ -69,8 +69,8 @@ void Cylinder(Mesh& mesh, Vec3 bottom, Vec3 top, float radiusBottom, float radiu
     for (int i = 0; i < sides; ++i) {
         const float a0 = (2.0f * kPi * i) / sides;
         const float a1 = (2.0f * kPi * (i + 1)) / sides;
-        const Vec3 radial0 = tangent * std::cos(a0) + bitangent * std::sin(a0);
-        const Vec3 radial1 = tangent * std::cos(a1) + bitangent * std::sin(a1);
+        const Vec3 radial0 = tangent * cosf(a0) + bitangent * sinf(a0);
+        const Vec3 radial1 = tangent * cosf(a1) + bitangent * sinf(a1);
         const Vec3 b0 = bottom + radial0 * radiusBottom;
         const Vec3 b1 = bottom + radial1 * radiusBottom;
         const Vec3 t0 = top + radial0 * radiusTop;
@@ -87,9 +87,9 @@ void Ellipsoid(Mesh& mesh, Vec3 center, Vec3 radius, Material material, int ring
             const float t0 = 2.0f * kPi * static_cast<float>(s) / sides;
             const float t1 = 2.0f * kPi * static_cast<float>(s + 1) / sides;
             auto point = [&](float p, float t) {
-                return Vec3{center.x + radius.x * std::cos(p) * std::cos(t),
-                            center.y + radius.y * std::sin(p),
-                            center.z + radius.z * std::cos(p) * std::sin(t)};
+                return Vec3{center.x + radius.x * cosf(p) * cosf(t),
+                            center.y + radius.y * sinf(p),
+                            center.z + radius.z * cosf(p) * sinf(t)};
             };
             Quad(mesh, point(p0, t0), point(p1, t0), point(p1, t1), point(p0, t1), material,
                  1.0f / sides, 1.0f / rings);
@@ -281,7 +281,7 @@ void BuildInterior(Mesh& mesh) {
 }
 
 Vec3 RotateY(Vec3 v, float yaw) {
-    const float c = std::cos(yaw), s = std::sin(yaw);
+    const float c = cosf(yaw), s = sinf(yaw);
     return {v.x * c + v.z * s, v.y, -v.x * s + v.z * c};
 }
 
@@ -405,11 +405,11 @@ std::vector<const Mesh*> CityWorld::VisibleMeshes(Vec3 cameraPosition, Vec3 forw
         const Vec3 delta = chunk.center - cameraPosition;
         const float distance = Length(delta);
         if (distance > 112.0f) continue;
-        const float horizontalDistance = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+        const float horizontalDistance = sqrtf(delta.x * delta.x + delta.z * delta.z);
         if (horizontalDistance > chunk.radius + 0.1f) {
-            const float angularRadius = std::asin(Clamp(chunk.radius / horizontalDistance, 0.0f, 1.0f));
+            const float angularRadius = asinf(Clamp(chunk.radius / horizontalDistance, 0.0f, 1.0f));
             const float centerDot = Dot(Normalize({delta.x, 0.0f, delta.z}), flatForward);
-            const float minimumDot = std::cos(0.84f + angularRadius);
+            const float minimumDot = cosf(0.84f + angularRadius);
             if (centerDot < minimumDot) continue;
         }
         visible.push_back(&chunk.mesh);
@@ -423,12 +423,12 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
     mesh.center = player.position + Vec3{0.0f, 0.9f, 0.0f};
     mesh.radius = 1.25f;
     const Vec3 root{player.position.x, player.position.y, player.position.z};
-    const float swing = std::sin(player.gait) * 0.42f;
-    const float counter = std::sin(player.gait + kPi) * 0.42f;
-    AddPlayerSegment(mesh, root, player.yaw, {-0.20f, 0.72f, 0.0f}, {-0.19f + std::sin(swing) * 0.08f, 0.37f, -std::cos(swing) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {-0.19f + std::sin(swing) * 0.08f, 0.37f, -std::cos(swing) * 0.25f}, {-0.19f + std::sin(swing) * 0.11f, 0.11f, -std::cos(swing) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {0.20f, 0.72f, 0.0f}, {0.19f + std::sin(counter) * 0.08f, 0.37f, -std::cos(counter) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {0.19f + std::sin(counter) * 0.08f, 0.37f, -std::cos(counter) * 0.25f}, {0.19f + std::sin(counter) * 0.11f, 0.11f, -std::cos(counter) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
+    const float swing = sinf(player.gait) * 0.42f;
+    const float counter = sinf(player.gait + kPi) * 0.42f;
+    AddPlayerSegment(mesh, root, player.yaw, {-0.20f, 0.72f, 0.0f}, {-0.19f + sinf(swing) * 0.08f, 0.37f, -cosf(swing) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
+    AddPlayerSegment(mesh, root, player.yaw, {-0.19f + sinf(swing) * 0.08f, 0.37f, -cosf(swing) * 0.25f}, {-0.19f + sinf(swing) * 0.11f, 0.11f, -cosf(swing) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
+    AddPlayerSegment(mesh, root, player.yaw, {0.20f, 0.72f, 0.0f}, {0.19f + sinf(counter) * 0.08f, 0.37f, -cosf(counter) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
+    AddPlayerSegment(mesh, root, player.yaw, {0.19f + sinf(counter) * 0.08f, 0.37f, -cosf(counter) * 0.25f}, {0.19f + sinf(counter) * 0.11f, 0.11f, -cosf(counter) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
     AddPlayerSegment(mesh, root, player.yaw, {-0.19f, 0.12f, -0.30f}, {-0.19f, 0.10f, -0.02f}, 0.105f, 0.09f, Material::Shoes);
     AddPlayerSegment(mesh, root, player.yaw, {0.19f, 0.12f, -0.30f}, {0.19f, 0.10f, -0.02f}, 0.105f, 0.09f, Material::Shoes);
 
@@ -436,10 +436,10 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
         constexpr int sides = 12;
         for (int i = 0; i < sides; ++i) {
             const float a0 = 2.0f * kPi * i / sides, a1 = 2.0f * kPi * (i + 1) / sides;
-            Vec3 p0{rx * std::cos(a0), y, zShift + rz * std::sin(a0)};
-            Vec3 p1{rx * std::cos(a1), y, zShift + rz * std::sin(a1)};
-            Vec3 q0{rx * std::cos(a0), y + 0.20f, zShift + rz * std::sin(a0)};
-            Vec3 q1{rx * std::cos(a1), y + 0.20f, zShift + rz * std::sin(a1)};
+            Vec3 p0{rx * cosf(a0), y, zShift + rz * sinf(a0)};
+            Vec3 p1{rx * cosf(a1), y, zShift + rz * sinf(a1)};
+            Vec3 q0{rx * cosf(a0), y + 0.20f, zShift + rz * sinf(a0)};
+            Vec3 q1{rx * cosf(a1), y + 0.20f, zShift + rz * sinf(a1)};
             Quad(mesh, root + RotateY(p0, player.yaw), root + RotateY(q0, player.yaw),
                  root + RotateY(q1, player.yaw), root + RotateY(p1, player.yaw), material, 0.08f, 0.2f);
         }
@@ -458,8 +458,8 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
     for (int side : {-1, 1}) {
         const float phase = side < 0 ? swing : counter;
         const Vec3 shoulder{side * 0.32f, 1.25f, 0.0f};
-        const Vec3 elbow{side * 0.42f, 0.91f, -std::sin(phase) * 0.22f};
-        const Vec3 hand{side * 0.43f, 0.63f, -std::sin(phase) * 0.34f};
+        const Vec3 elbow{side * 0.42f, 0.91f, -sinf(phase) * 0.22f};
+        const Vec3 hand{side * 0.43f, 0.63f, -sinf(phase) * 0.34f};
         AddPlayerSegment(mesh, root, player.yaw, shoulder, elbow, 0.12f, 0.095f, Material::Shirt);
         AddPlayerSegment(mesh, root, player.yaw, elbow, hand, 0.09f, 0.065f, Material::Skin);
         Ellipsoid(mesh, root + RotateY(hand, player.yaw), {0.075f, 0.09f, 0.065f}, Material::Skin, 4, 8);
@@ -544,9 +544,9 @@ bool CityWorld::Activate(const Interactable* interactable, Player& player) {
 
 Camera FollowCamera(const Player& player, float yaw, float pitch, float smoothX, float smoothZ) {
     const Vec3 target{player.position.x, player.position.y + 1.15f, player.position.z};
-    const float horizontal = 5.4f * std::cos(pitch);
-    const Vec3 offset{std::sin(yaw) * horizontal, 2.2f + 5.4f * std::sin(pitch),
-                      std::cos(yaw) * horizontal};
+    const float horizontal = 5.4f * cosf(pitch);
+    const Vec3 offset{sinf(yaw) * horizontal, 2.2f + 5.4f * sinf(pitch),
+                      cosf(yaw) * horizontal};
     Camera camera;
     camera.position = {smoothX + offset.x, player.position.y + offset.y, smoothZ + offset.z};
     camera.forward = Normalize(target - camera.position);

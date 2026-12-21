@@ -1,7 +1,7 @@
 #include "software_renderer.hpp"
 
 #include <algorithm>
-#include <cmath>
+#include <math.h>
 #include <cstdio>
 #include <cstring>
 
@@ -100,8 +100,8 @@ bool SoftwareRenderer::LoadTextures(const std::string& directory) {
 uint32_t SoftwareRenderer::Sample(Material material, float u, float v) const {
     const Texture& texture = textures_[static_cast<size_t>(material)];
     if (texture.width == 0 || texture.height == 0) return Pack(255, 0, 255);
-    u -= std::floor(u);
-    v -= std::floor(v);
+    u -= floor(u);
+    v -= floor(v);
     int x = static_cast<int>(u * texture.width);
     int y = static_cast<int>((1.0f - v) * texture.height);
     x = std::max(0, std::min(texture.width - 1, x));
@@ -157,11 +157,11 @@ void SoftwareRenderer::Rasterize(const ScreenVertex& a, const ScreenVertex& b, c
                                  Material material) {
     ++submitted_;
     const float area = Edge(a.x, a.y, b.x, b.y, c.x, c.y);
-    if (std::fabs(area) < 0.0001f) return;
-    const int minX = std::max(0, static_cast<int>(std::floor(std::min(a.x, std::min(b.x, c.x)))));
-    const int maxX = std::min(width_ - 1, static_cast<int>(std::ceil(std::max(a.x, std::max(b.x, c.x)))));
-    const int minY = std::max(0, static_cast<int>(std::floor(std::min(a.y, std::min(b.y, c.y)))));
-    const int maxY = std::min(height_ - 1, static_cast<int>(std::ceil(std::max(a.y, std::max(b.y, c.y)))));
+    if (fabsf(area) < 0.0001f) return;
+    const int minX = std::max(0, static_cast<int>(floor(std::min(a.x, std::min(b.x, c.x)))));
+    const int maxX = std::min(width_ - 1, static_cast<int>(ceil(std::max(a.x, std::max(b.x, c.x)))));
+    const int minY = std::max(0, static_cast<int>(floor(std::min(a.y, std::min(b.y, c.y)))));
+    const int maxY = std::min(height_ - 1, static_cast<int>(ceil(std::max(a.y, std::max(b.y, c.y)))));
     if (minX > maxX || minY > maxY) return;
     ++rasterized_;
 
@@ -206,7 +206,7 @@ void SoftwareRenderer::Render(const std::vector<const Mesh*>& meshes, const Came
     const Vec3 forward = Normalize(camera.forward);
     const Vec3 right = Normalize(Cross(forward, {0.0f, 1.0f, 0.0f}));
     const Vec3 cameraUp = Normalize(Cross(right, forward));
-    const float focal = static_cast<float>(height_) / (2.0f * std::tan(DegreesToRadians(camera.verticalFov) * 0.5f));
+    const float focal = static_cast<float>(height_) / (2.0f * tanf(DegreesToRadians(camera.verticalFov) * 0.5f));
     const float centerX = width_ * 0.5f;
     const float centerY = height_ * 0.5f;
 

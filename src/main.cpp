@@ -4,7 +4,7 @@
 #include <SDL2/SDL.h>
 
 #include <algorithm>
-#include <cmath>
+#include <math.h>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -86,9 +86,9 @@ void Text(std::vector<uint32_t>& pixels, int width, int height, int x, int y,
 float Axis(SDL_Joystick* joystick, int axis) {
     if (!joystick || axis >= SDL_JoystickNumAxes(joystick)) return 0.0f;
     float value = static_cast<float>(SDL_JoystickGetAxis(joystick, axis)) / 32767.0f;
-    if (std::fabs(value) < 0.17f) return 0.0f;
-    const float remapped = (std::fabs(value) - 0.17f) / 0.83f;
-    return std::copysign(remapped, value);
+    if (fabsf(value) < 0.17f) return 0.0f;
+    const float remapped = (fabsf(value) - 0.17f) / 0.83f;
+    return copysignf(remapped, value);
 }
 
 bool Button(SDL_Joystick* joystick, int button) {
@@ -126,7 +126,7 @@ FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
     previousInteract = interactNow;
     input.run = Button(joystick, kRunButton) || Button(joystick, 12) || keyRun;
     input.quit = input.quit || Button(joystick, kExitButton);
-    const float magnitude = std::sqrt(input.moveX * input.moveX + input.moveY * input.moveY);
+    const float magnitude = sqrtf(input.moveX * input.moveX + input.moveY * input.moveY);
     if (magnitude > 1.0f) { input.moveX /= magnitude; input.moveY /= magnitude; }
     return input;
 }
@@ -221,19 +221,19 @@ int main(int, char**) {
 
         cameraYaw += input.lookX * dt * 1.9f;
         cameraPitch = afterlife::Clamp(cameraPitch - input.lookY * dt * 0.9f, -0.08f, 0.42f);
-        const float forwardX = std::sin(cameraYaw), forwardZ = -std::cos(cameraYaw);
-        const float rightX = std::cos(cameraYaw), rightZ = std::sin(cameraYaw);
+        const float forwardX = sinf(cameraYaw), forwardZ = -cosf(cameraYaw);
+        const float rightX = cosf(cameraYaw), rightZ = sinf(cameraYaw);
         float moveX = rightX * input.moveX + forwardX * input.moveY;
         float moveZ = rightZ * input.moveX + forwardZ * input.moveY;
-        const float moveAmount = std::sqrt(moveX * moveX + moveZ * moveZ);
+        const float moveAmount = sqrtf(moveX * moveX + moveZ * moveZ);
         if (moveAmount > 1.0f) { moveX /= moveAmount; moveZ /= moveAmount; }
         const float speed = input.run ? 4.25f : 2.35f;
         player.speed = moveAmount * speed;
         world.MovePlayer(player, {moveX * player.speed * dt, 0.0f, moveZ * player.speed * dt});
-        if (moveAmount > 0.08f) player.yaw = std::atan2(moveX, -moveZ);
+        if (moveAmount > 0.08f) player.yaw = atan2f(moveX, -moveZ);
         if (player.speed > 0.05f) player.gait += dt * (input.run ? 10.5f : 7.0f);
 
-        const float follow = 1.0f - std::exp(-7.5f * dt);
+        const float follow = 1.0f - expf(-7.5f * dt);
         smoothX = afterlife::Lerp(smoothX, player.position.x, follow);
         smoothZ = afterlife::Lerp(smoothZ, player.position.z, follow);
         afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
