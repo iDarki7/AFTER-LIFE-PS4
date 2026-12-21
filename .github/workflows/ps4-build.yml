@@ -1,0 +1,100 @@
+name: PS4 Homebrew Build
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ps4-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: OpenOrbis build and FPKG validation
+    runs-on: ubuntu-24.04
+    env:
+      OO_PS4_TOOLCHAIN: ${{ runner.temp }}/openorbis/OpenOrbis/PS4Toolchain
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang-18 lld-18 make curl ca-certificates tar
+
+      - name: Install the pinned .NET runtime for PkgTool
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # pinned v4 action
+        with:
+          dotnet-version: 3.1.32
+
+      - name: Download and verify OpenOrbis v0.5.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/toolchain-llvm-18.tar.gz"
+          mkdir -p "$RUNNER_TEMP/openorbis"
+          curl --fail --location --retry 3 \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
+            --output "$archive"
+          echo '3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  '"$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP/openorbis"
+          test -f "$OO_PS4_TOOLCHAIN/link.x"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
+          echo "OpenOrbis root: $OO_PS4_TOOLCHAIN"
+
+      - name: Add pinned SDL2 PS4 port
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/SDL2-PS4-v1.0.tar.gz"
+          unpack="$RUNNER_TEMP/sdl2-unpacked"
+          curl --fail --location --retry 3 \
+            https://github.com/OpenOrbis/SDL-PS4/releases/download/v1.0/SDL2.tar.gz \
+            --output "$archive"
+          mkdir -p "$unpack"
+          tar -xzf "$archive" -C "$unpack"
+          header=$(find "$unpack" -type f -path '*/include/SDL2/SDL.h' -print -quit)
+          library=$(find "$unpack" -type f -name 'libSDL2*.a' -print -quit)
+          test -n "$header" || { echo 'ERROR: SDL2 release has no SDL2 headers' >&2; exit 1; }
+          test -n "$library" || { echo 'ERROR: SDL2 release has no static SDL2 library' >&2; exit 1; }
+          mkdir -p "$OO_PS4_TOOLCHAIN/include" "$OO_PS4_TOOLCHAIN/lib"
+          cp -a "${header%/SDL2/SDL.h}/SDL2" "$OO_PS4_TOOLCHAIN/include/"
+          cp "$library" "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
+          sha256sum "$archive" | tee "$RUNNER_TEMP/sdl2-source.sha256"
+
+      - name: Verify provisioned toolchain
+        run: make check-toolchain
+
+      - name: Compile native PS4 executable
+        run: make eboot
+
+      - name: Build PS4 FPKG
+        run: make package
+
+      - name: Validate package structure and record digest
+        run: make validate
+
+      - name: Upload validated FPKG artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AFTER-LIFE-CITY-OF-SHADOWS-${{ github.sha }}
+          path: |
+            build/package/IV0000-AFLS00001_00-CITYOFSHADOWS000.pkg
+            build/package/SHA256SUMS
+            ${{ runner.temp }}/sdl2-source.sha256
+          if-no-files-found: error
+          retention-days: 30
