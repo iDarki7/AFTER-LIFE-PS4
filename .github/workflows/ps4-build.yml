@@ -69,12 +69,16 @@ jobs:
           mkdir -p "$unpack"
           tar -xzf "$archive" -C "$unpack"
           header=$(find "$unpack" -type f -path '*/include/SDL2/SDL.h' -print -quit)
-          library=$(find "$unpack" -type f -name 'libSDL2*.a' -print -quit)
+          library=$(find "$unpack" -type f -name 'libSDL2.a' -print -quit)
           test -n "$header" || { echo 'ERROR: SDL2 release has no SDL2 headers' >&2; exit 1; }
-          test -n "$library" || { echo 'ERROR: SDL2 release has no static SDL2 library' >&2; exit 1; }
+          test -n "$library" || { echo 'ERROR: SDL2 release has no libSDL2.a' >&2; exit 1; }
           mkdir -p "$OO_PS4_TOOLCHAIN/include" "$OO_PS4_TOOLCHAIN/lib"
           cp -a "${header%/SDL2/SDL.h}/SDL2" "$OO_PS4_TOOLCHAIN/include/"
           cp "$library" "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
+          nm -g --defined-only "$OO_PS4_TOOLCHAIN/lib/libSDL2.a" | grep -E ' _?SDL_RenderClear$' >/dev/null || {
+            echo 'ERROR: libSDL2.a does not export SDL_RenderClear' >&2
+            exit 1
+          }
           mkdir -p build/package
           sha256sum "$archive" | tee build/package/SDL2-source.sha256
 
