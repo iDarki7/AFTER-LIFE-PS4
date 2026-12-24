@@ -178,7 +178,7 @@ jobs:
             exit "$result"
           fi
           pkg='build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg'
-          sfo='build/controller-diagnostic/package/pkg-inspect/uroot/sce_sys/param.sfo'
+          sfo=$(find build/controller-diagnostic/package/pkg-inspect -type f -path '*/sce_sys/param.sfo' -print -quit)
           if [[ ! -s "$pkg" ]]; then
             echo '::error title=Diagnostic package missing::Expected AFLS00002 FPKG was not produced.'
             find build/controller-diagnostic/package -maxdepth 5 -type f -print || true
