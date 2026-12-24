@@ -51,7 +51,7 @@ diagnostic:
 	$(MAKE) OO_PS4_TOOLCHAIN='$(TOOLCHAIN)' DIAGNOSTIC=1 BUILD_DIR=build/controller-diagnostic \
 		PKG_DIR=build/controller-diagnostic/package \
 		TITLE='AFTER LIFE CONTROLLER DIAGNOSTIC' TITLE_ID=AFLS00002 \
-		CONTENT_ID=IV0000-AFLS00002_00-DS4DIAGNOSTIC000 validate
+		CONTENT_ID=IV0000-AFLS00002_00-DS4DIAGNOSTIC000 eboot package validate
 
 check-toolchain:
 	@test -n "$(TOOLCHAIN)" || { echo 'ERROR: OO_PS4_TOOLCHAIN is not set' >&2; exit 1; }
