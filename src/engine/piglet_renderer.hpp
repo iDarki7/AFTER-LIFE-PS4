@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include <orbis/Pigletv2VSH.h>
@@ -58,6 +59,11 @@ private:
 
     static constexpr size_t kMaterialCount = static_cast<size_t>(Material::Count);
     static constexpr size_t kGpuQueryCount = 3;
+    struct StaticMeshRange {
+        std::array<GLint, kMaterialCount> first{};
+        std::array<GLsizei, kMaterialCount> count{};
+        uint64_t triangleCount = 0;
+    };
 
     EGLDisplay display_ = EGL_NO_DISPLAY;
     EGLSurface surface_ = EGL_NO_SURFACE;
@@ -80,8 +86,7 @@ private:
     std::vector<uint8_t> rgbaUpload_;
     std::vector<GpuVertex> vertices_;
     std::array<std::vector<GpuVertex>, kMaterialCount> batches_{};
-    std::array<GLint, kMaterialCount> staticFirst_{};
-    std::array<GLsizei, kMaterialCount> staticCount_{};
+    std::unordered_map<const Mesh*, StaticMeshRange> staticMeshRanges_;
     std::vector<uint32_t> overlayCache_;
     bool overlayTextureReady_ = false;
     int overlayWidth_ = 0;

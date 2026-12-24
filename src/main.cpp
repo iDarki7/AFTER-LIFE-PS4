@@ -575,9 +575,8 @@ int main(int, char**) {
         updateMilliseconds += PerformanceMilliseconds() - updateStarted;
         const double sceneBuildStarted = PerformanceMilliseconds();
         afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
-        std::vector<const afterlife::Mesh*> meshes;
-        if (useGpuRenderer && !world.IsInside()) meshes = world.StaticMeshes();
-        else meshes = world.VisibleMeshes(camera.position, camera.forward);
+        std::vector<const afterlife::Mesh*> meshes =
+            world.VisibleMeshes(camera.position, camera.forward);
         afterlife::Player renderPlayer = player;
         afterlife::PlayerPose playerPose = afterlife::PlayerPose::Standing;
         if (vehicles.ActiveVehicleIndex() >= 0) {

@@ -390,27 +390,31 @@ bool PigletRenderer::CacheStaticMeshes(const std::vector<const Mesh*>& meshes) {
     }
     staticCacheReady_ = false;
     staticCacheBytes_ = 0;
-    staticFirst_.fill(0);
-    staticCount_.fill(0);
+    staticMeshRanges_.clear();
     const auto started = SteadyClock::now();
-    std::array<std::vector<GpuVertex>, kMaterialCount> batches;
+    std::vector<GpuVertex> packed;
     staticTriangleCount_ = 0;
     for (const Mesh* mesh : meshes) {
         if (!mesh || !mesh->staticGeometry) continue;
+        std::array<std::vector<GpuVertex>, kMaterialCount> batches;
+        StaticMeshRange range;
         for (const Triangle& triangle : mesh->triangles) {
             const size_t material = static_cast<size_t>(triangle.material);
             if (material >= kMaterialCount) continue;
             for (const Vertex& vertex : triangle.v)
                 batches[material].push_back({vertex.position.x, vertex.position.y, vertex.position.z,
                                              vertex.uv.x, vertex.uv.y, vertex.light});
-            ++staticTriangleCount_;
+            ++range.triangleCount;
         }
-    }
-    std::vector<GpuVertex> packed;
-    for (size_t material = 0; material < kMaterialCount; ++material) {
-        staticFirst_[material] = static_cast<GLint>(packed.size());
-        staticCount_[material] = static_cast<GLsizei>(batches[material].size());
-        packed.insert(packed.end(), batches[material].begin(), batches[material].end());
+        for (size_t material = 0; material < kMaterialCount; ++material) {
+            range.first[material] = static_cast<GLint>(packed.size());
+            range.count[material] = static_cast<GLsizei>(batches[material].size());
+            packed.insert(packed.end(), batches[material].begin(), batches[material].end());
+        }
+        if (range.triangleCount > 0) {
+            staticTriangleCount_ += range.triangleCount;
+            staticMeshRanges_.emplace(mesh, range);
+        }
     }
     if (packed.empty()) {
         SetFailure("static scene cache contains no triangles");
@@ -468,8 +472,22 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
     for (std::vector<GpuVertex>& batch : batches_) batch.clear();
     uint64_t dynamicSubmitted = 0;
     uint64_t dynamicDrawn = 0;
+    uint64_t visibleStaticTriangles = 0;
+    std::vector<const StaticMeshRange*> visibleStaticRanges;
+    if (drawStaticWorld) visibleStaticRanges.reserve(meshes.size());
     for (const Mesh* mesh : meshes) {
-        if (!mesh || mesh->staticGeometry || !MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
+        if (!mesh) continue;
+        if (mesh->staticGeometry) {
+            if (drawStaticWorld) {
+                const auto cached = staticMeshRanges_.find(mesh);
+                if (cached != staticMeshRanges_.end()) {
+                    visibleStaticRanges.push_back(&cached->second);
+                    visibleStaticTriangles += cached->second.triangleCount;
+                }
+            }
+            continue;
+        }
+        if (!MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
         for (const Triangle& triangle : mesh->triangles) {
             ++dynamicSubmitted;
             if (!mesh->twoSided && Dot(triangle.normal, camera.position - triangle.center) <= 0.0f)
@@ -493,8 +511,8 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
         vertices_.insert(vertices_.end(), batches_[material].begin(), batches_[material].end());
     }
     dynamicUploadBytes_ = vertices_.size() * stride;
-    submitted_ = dynamicSubmitted + (drawStaticWorld ? staticTriangleCount_ : 0);
-    drawn_ = dynamicDrawn + (drawStaticWorld ? staticTriangleCount_ : 0);
+    submitted_ = dynamicSubmitted + visibleStaticTriangles;
+    drawn_ = dynamicDrawn + visibleStaticTriangles;
 
     const auto submitStarted = SteadyClock::now();
     glViewport(0, 0, width_, height_);
@@ -555,6 +573,7 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
         ++drawCalls_;
     };
 
+    bool visibleStaticGlass = false;
     int querySlot = -1;
     if (gpuTimerAvailable_) {
         for (size_t offset = 0; offset < gpuQueries_.size(); ++offset) {
@@ -568,14 +587,22 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
         }
     }
     glUniform1f(opacityLocation_, 1.0f);
-    if (drawStaticWorld) drawOpaque(staticVertexBuffer_, staticFirst_, staticCount_);
+    if (drawStaticWorld) {
+        for (const StaticMeshRange* range : visibleStaticRanges) {
+            drawOpaque(staticVertexBuffer_, range->first, range->count);
+            visibleStaticGlass |= range->count[glassMaterial] > 0;
+        }
+    }
     if (dynamicUploadBytes_ > 0) drawOpaque(vertexBuffer_, first, count);
-    if ((drawStaticWorld && staticCount_[glassMaterial] > 0) || count[glassMaterial] > 0) {
+    if (visibleStaticGlass || count[glassMaterial] > 0) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
         glUniform1f(opacityLocation_, 0.38f);
-        if (drawStaticWorld) drawGlass(staticVertexBuffer_, staticFirst_, staticCount_);
+        if (drawStaticWorld) {
+            for (const StaticMeshRange* range : visibleStaticRanges)
+                drawGlass(staticVertexBuffer_, range->first, range->count);
+        }
         if (dynamicUploadBytes_ > 0) drawGlass(vertexBuffer_, first, count);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
@@ -677,8 +704,7 @@ void PigletRenderer::Shutdown() {
     staticVertexBuffer_ = 0;
     overlayTexture_ = 0;
     materialTextures_.fill(0);
-    staticFirst_.fill(0);
-    staticCount_.fill(0);
+    staticMeshRanges_.clear();
     overlayCache_.clear();
     overlayWidth_ = 0;
     overlayHeight_ = 0;
