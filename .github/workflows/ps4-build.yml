@@ -179,10 +179,46 @@ jobs:
           fi
           pkg='build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg'
           sfo='build/controller-diagnostic/package/pkg-inspect/uroot/sce_sys/param.sfo'
-          test -s "$pkg"
-          test -s "$sfo"
-          grep -aFq 'AFLS00002' "$sfo" || { echo 'Diagnostic SFO lacks unique AFLS00002 title ID' >&2; exit 1; }
-          ! grep -aFq 'AFLS00001' "$sfo" || { echo 'Diagnostic SFO unexpectedly contains the game title ID' >&2; exit 1; }
+          if [[ ! -s "$pkg" ]]; then
+            echo '::error title=Diagnostic package missing::Expected AFLS00002 FPKG was not produced.'
+            find build/controller-diagnostic/package -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+          if [[ ! -s "$sfo" ]]; then
+            echo '::error title=Diagnostic SFO missing::Validated package extraction did not contain uroot/sce_sys/param.sfo.'
+            find build/controller-diagnostic/package/pkg-inspect -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+          python3 - "$sfo" <<'PY'
+          import struct
+          import sys
+          from pathlib import Path
+
+          data = Path(sys.argv[1]).read_bytes()
+          magic, version, key_base, data_base, count = struct.unpack_from("<4sIIII", data)
+          if magic != bytes([0]) + b"PSF":
+              raise SystemExit(f"Unexpected SFO magic: {magic!r}")
+          entries = {}
+          for index in range(count):
+              key_offset, _format, length, _maximum, value_offset = struct.unpack_from(
+                  "<HHIII", data, 20 + index * 16
+              )
+              key_end = data.index(bytes([0]), key_base + key_offset)
+              key = data[key_base + key_offset:key_end].decode("ascii")
+              value = data[data_base + value_offset:data_base + value_offset + length]
+              entries[key] = value.split(bytes([0]), 1)[0].decode("utf-8")
+          expected = {
+              "TITLE_ID": "AFLS00002",
+              "CONTENT_ID": "IV0000-AFLS00002_00-DS4DIAGNOSTIC000",
+          }
+          for key, value in expected.items():
+              actual = entries.get(key)
+              if actual != value:
+                  raise SystemExit(f"SFO {key} mismatch: expected {value!r}, got {actual!r}")
+          if entries.get("TITLE_ID") == "AFLS00001":
+              raise SystemExit("Diagnostic package has the normal game's TITLE_ID")
+          print("Verified diagnostic FPKG identity: AFLS00002; separate from AFLS00001.")
+          PY
           sha256sum "$pkg" | tee build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
 
       - name: Upload controller diagnostic FPKG
