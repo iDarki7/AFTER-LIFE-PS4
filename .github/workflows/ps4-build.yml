@@ -224,7 +224,8 @@ jobs:
               raise SystemExit("Diagnostic package has the normal game's TITLE_ID")
           print("Verified diagnostic FPKG identity: AFLS00002; separate from AFLS00001.")
           PY
-          sha256sum "$pkg" | tee build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
+          (cd build/controller-diagnostic/package && sha256sum 'IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg' > DIAGNOSTIC-SHA256SUMS)
+          cat build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
 
       - name: Upload controller diagnostic FPKG
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
