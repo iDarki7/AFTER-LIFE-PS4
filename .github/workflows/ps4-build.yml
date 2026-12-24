@@ -178,15 +178,20 @@ jobs:
             exit "$result"
           fi
           pkg='build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg'
-          sfo=$(find build/controller-diagnostic/package/pkg-inspect -type f -path '*/sce_sys/param.sfo' -print -quit)
+          sfo='build/controller-diagnostic/package/sce_sys/param.sfo'
+          gp4='build/controller-diagnostic/package/Project.gp4'
           if [[ ! -s "$pkg" ]]; then
             echo '::error title=Diagnostic package missing::Expected AFLS00002 FPKG was not produced.'
             find build/controller-diagnostic/package -maxdepth 5 -type f -print || true
             exit 1
           fi
-          if [[ ! -s "$sfo" ]]; then
-            echo '::error title=Diagnostic SFO missing::Validated package extraction did not contain uroot/sce_sys/param.sfo.'
-            find build/controller-diagnostic/package/pkg-inspect -maxdepth 5 -type f -print || true
+          if [[ ! -s "$sfo" || ! -s "$gp4" ]]; then
+            echo '::error title=Diagnostic package metadata missing::Expected the generated SFO and GP4 package manifest.'
+            find build/controller-diagnostic/package -maxdepth 4 -type f -print || true
+            exit 1
+          fi
+          if ! grep -Fq 'sce_sys/param.sfo' "$gp4"; then
+            echo '::error title=Diagnostic manifest check failed::GP4 does not include sce_sys/param.sfo.'
             exit 1
           fi
           python3 - "$sfo" <<'PY'
