@@ -1,0 +1,240 @@
+name: PS4 Homebrew Build
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ps4-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: OpenOrbis build and FPKG validation
+    runs-on: ubuntu-24.04
+    env:
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang-18 lld-18 make curl ca-certificates tar build-essential perl
+
+      - name: Install the .NET 10 SDK for PkgTool
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # pinned v4 action
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build isolated OpenSSL 1.1 compatibility runtime for PkgTool
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/openssl-1.1.1w"
+          prefix="$RUNNER_TEMP/openssl-1.1.1w-install"
+          git clone --depth 1 --branch OpenSSL_1_1_1w https://github.com/openssl/openssl.git "$source_dir"
+          git -C "$source_dir" checkout --detach e04bd3433fd84e1861bf258ea37928d9845e6a86
+          test "$(git -C "$source_dir" rev-parse HEAD)" = e04bd3433fd84e1861bf258ea37928d9845e6a86
+          cd "$source_dir"
+          ./Configure --prefix="$prefix" --openssldir="$prefix/ssl" --libdir=lib shared no-tests linux-x86_64
+          make -j"$(nproc)"
+          make install_sw
+          test -s "$prefix/lib/libssl.so.1.1"
+          test -s "$prefix/lib/libcrypto.so.1.1"
+          echo "LD_LIBRARY_PATH=$prefix/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Download and verify OpenOrbis v0.5.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/toolchain-llvm-18.tar.gz"
+          mkdir -p "$RUNNER_TEMP/openorbis"
+          curl --fail --location --retry 3 \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
+            --output "$archive"
+          echo '3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  '"$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP/openorbis"
+          toolchain_root="$RUNNER_TEMP/openorbis/OpenOrbis/PS4Toolchain"
+          test -f "$toolchain_root/link.x"
+          test -x "$toolchain_root/bin/linux/create-fself"
+          test -x "$toolchain_root/bin/linux/create-gp4"
+          test -x "$toolchain_root/bin/linux/PkgTool.Core"
+          echo "OO_PS4_TOOLCHAIN=$toolchain_root" >> "$GITHUB_ENV"
+          echo "OpenOrbis root: $toolchain_root"
+
+      - name: Add pinned SDL2 PS4 port
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/SDL2-PS4-v1.0.tar.gz"
+          unpack="$RUNNER_TEMP/sdl2-unpacked"
+          curl --fail --location --retry 3 \
+            https://github.com/OpenOrbis/SDL-PS4/releases/download/v1.0/SDL2.tar.gz \
+            --output "$archive"
+          mkdir -p "$unpack"
+          tar -xzf "$archive" -C "$unpack"
+          header=$(find "$unpack" -type f -path '*/include/SDL2/SDL.h' -print -quit)
+          library=$(find "$unpack" -type f -name 'libSDL2.a' -print -quit)
+          test -n "$header" || { echo 'ERROR: SDL2 release has no SDL2 headers' >&2; exit 1; }
+          test -n "$library" || { echo 'ERROR: SDL2 release has no libSDL2.a' >&2; exit 1; }
+          mkdir -p "$OO_PS4_TOOLCHAIN/include" "$OO_PS4_TOOLCHAIN/lib"
+          cp -a "${header%/SDL2/SDL.h}/SDL2" "$OO_PS4_TOOLCHAIN/include/"
+          cp "$library" "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
+          nm -g --defined-only "$OO_PS4_TOOLCHAIN/lib/libSDL2.a" | grep -E ' _?SDL_RenderClear$' >/dev/null || {
+            echo 'ERROR: libSDL2.a does not export SDL_RenderClear' >&2
+            exit 1
+          }
+          mkdir -p build/package
+          sha256sum "$archive" | tee build/package/SDL2-source.sha256
+
+      - name: Smoke-test the world, collisions, interactions and software renderer on the host
+        run: make test-engine
+
+      - name: Verify provisioned toolchain
+        run: make check-toolchain
+
+      - name: Compile native PS4 executable
+        shell: bash
+        run: |
+          set +e
+          make eboot 2>&1 | tee "$RUNNER_TEMP/eboot-build.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ $result -ne 0 ]]; then
+            detail=$(tail -n 24 "$RUNNER_TEMP/eboot-build.log" | paste -sd ' ' -)
+            echo "::error title=make eboot failed::$detail"
+            exit "$result"
+          fi
+
+      - name: Build PS4 FPKG
+        shell: bash
+        run: |
+          set +e
+          make package 2>&1 | tee "$RUNNER_TEMP/package-build.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ $result -ne 0 ]]; then
+            detail=$(tail -n 24 "$RUNNER_TEMP/package-build.log" | paste -sd ' ' -)
+            echo "::error title=make package failed::$detail"
+            exit "$result"
+          fi
+
+      - name: Validate package structure and record digest
+        shell: bash
+        run: |
+          set +e
+          make validate 2>&1 | tee "$RUNNER_TEMP/package-validation.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ $result -ne 0 ]]; then
+            detail=$(tail -n 24 "$RUNNER_TEMP/package-validation.log" | paste -sd ' ' -)
+            echo "::error title=make validate failed::$detail"
+            exit "$result"
+          fi
+
+      - name: Upload validated FPKG artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AFTER-LIFE-CITY-OF-SHADOWS-${{ github.sha }}
+          path: |
+            build/package/IV0000-AFLS00001_00-CITYOFSHADOWS000.pkg
+            build/package/SHA256SUMS
+            build/package/SDL2-source.sha256
+            build/package/Project.gp4
+            build/package/PKG-ENTRIES.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build and validate separate controller diagnostic FPKG
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/controller-diagnostic-build.log"
+          if make diagnostic >"$log" 2>&1; then
+            cat "$log"
+          else
+            result=$?
+            cat "$log"
+            summary=$(tail -n 30 "$log" | tr '\n' ' ' | cut -c1-5000)
+            echo "::error title=Diagnostic FPKG build failed::$summary"
+            {
+              echo '### Controller diagnostic FPKG build failure'
+              echo '```text'
+              tail -n 60 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$result"
+          fi
+          pkg='build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg'
+          sfo='build/controller-diagnostic/package/sce_sys/param.sfo'
+          gp4='build/controller-diagnostic/package/Project.gp4'
+          if [[ ! -s "$pkg" ]]; then
+            echo '::error title=Diagnostic package missing::Expected AFLS00002 FPKG was not produced.'
+            find build/controller-diagnostic/package -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+          if [[ ! -s "$sfo" || ! -s "$gp4" ]]; then
+            echo '::error title=Diagnostic package metadata missing::Expected the generated SFO and GP4 package manifest.'
+            find build/controller-diagnostic/package -maxdepth 4 -type f -print || true
+            exit 1
+          fi
+          if ! grep -Fq 'sce_sys/param.sfo' "$gp4"; then
+            echo '::error title=Diagnostic manifest check failed::GP4 does not include sce_sys/param.sfo.'
+            exit 1
+          fi
+          python3 - "$sfo" <<'PY'
+          import struct
+          import sys
+          from pathlib import Path
+
+          data = Path(sys.argv[1]).read_bytes()
+          magic, version, key_base, data_base, count = struct.unpack_from("<4sIIII", data)
+          if magic != bytes([0]) + b"PSF":
+              raise SystemExit(f"Unexpected SFO magic: {magic!r}")
+          entries = {}
+          for index in range(count):
+              key_offset, _format, length, _maximum, value_offset = struct.unpack_from(
+                  "<HHIII", data, 20 + index * 16
+              )
+              key_end = data.index(bytes([0]), key_base + key_offset)
+              key = data[key_base + key_offset:key_end].decode("ascii")
+              value = data[data_base + value_offset:data_base + value_offset + length]
+              entries[key] = value.split(bytes([0]), 1)[0].decode("utf-8")
+          expected = {
+              "TITLE_ID": "AFLS00002",
+              "CONTENT_ID": "IV0000-AFLS00002_00-DS4DIAGNOSTIC000",
+          }
+          for key, value in expected.items():
+              actual = entries.get(key)
+              if actual != value:
+                  raise SystemExit(f"SFO {key} mismatch: expected {value!r}, got {actual!r}")
+          if entries.get("TITLE_ID") == "AFLS00001":
+              raise SystemExit("Diagnostic package has the normal game's TITLE_ID")
+          print("Verified diagnostic FPKG identity: AFLS00002; separate from AFLS00001.")
+          PY
+          (cd build/controller-diagnostic/package && sha256sum 'IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg' > DIAGNOSTIC-SHA256SUMS)
+          cat build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
+
+      - name: Upload controller diagnostic FPKG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AFTER-LIFE-DS4-CONTROLLER-DIAGNOSTIC-${{ github.sha }}
+          path: |
+            build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg
+            build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
+            build/controller-diagnostic/package/Project.gp4
+            build/controller-diagnostic/package/PKG-ENTRIES.txt
+          if-no-files-found: error
+          retention-days: 30
