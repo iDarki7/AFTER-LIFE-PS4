@@ -162,7 +162,21 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/controller-diagnostic-build.log"
-          make diagnostic 2>&1 | tee "$log"
+          if make diagnostic >"$log" 2>&1; then
+            cat "$log"
+          else
+            result=$?
+            cat "$log"
+            summary=$(tail -n 30 "$log" | tr '\n' ' ' | cut -c1-5000)
+            echo "::error title=Diagnostic FPKG build failed::$summary"
+            {
+              echo '### Controller diagnostic FPKG build failure'
+              echo '```text'
+              tail -n 60 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$result"
+          fi
           pkg='build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg'
           sfo='build/controller-diagnostic/package/pkg-inspect/uroot/sce_sys/param.sfo'
           test -s "$pkg"

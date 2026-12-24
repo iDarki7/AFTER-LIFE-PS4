@@ -48,7 +48,7 @@ all: test-engine validate
 
 diagnostic:
 	@test -n "$(TOOLCHAIN)" || { echo 'ERROR: set OO_PS4_TOOLCHAIN before building the controller diagnostic FPKG' >&2; exit 1; }
-	$(MAKE) DIAGNOSTIC=1 BUILD_DIR=build/controller-diagnostic \
+	$(MAKE) OO_PS4_TOOLCHAIN='$(TOOLCHAIN)' DIAGNOSTIC=1 BUILD_DIR=build/controller-diagnostic \
 		PKG_DIR=build/controller-diagnostic/package \
 		TITLE='AFTER LIFE CONTROLLER DIAGNOSTIC' TITLE_ID=AFLS00002 \
 		CONTENT_ID=IV0000-AFLS00002_00-DS4DIAGNOSTIC000 validate
