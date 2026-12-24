@@ -188,7 +188,7 @@ FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
 
 void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& player,
              const afterlife::CityWorld& world, const afterlife::Interactable* nearby,
-             const std::string& message, float fps) {
+             const std::string& message, float fps, const char* rendererStatus) {
     std::vector<uint32_t>& pixels = renderer.MutablePixels();
     const int width = renderer.Width();
     const int height = renderer.Height();
@@ -213,6 +213,7 @@ void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& pla
         Text(pixels, width, height, 20, height - 32, prompt, kUiPrimaryText, 1);
     }
     Text(pixels, width, height, 10, height - 10, world.SceneName(), kUiSecondaryText, 1);
+    Text(pixels, width, height, width - 96, height - 10, rendererStatus, kUiSecondaryText, 1);
     (void)player;
 }
 
@@ -505,8 +506,8 @@ int main(int, char**) {
         lastRasterized = useGpuRenderer ? gpuRenderer.TrianglesDrawn() : renderer.TrianglesRasterized();
 
         auto drawUi = [&]() {
-            if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps);
-            else DrawHud(renderer, player, world, nearby, "", shownFps);
+            if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps, useGpuRenderer ? "GPU" : "CPU");
+            else DrawHud(renderer, player, world, nearby, "", shownFps, useGpuRenderer ? "GPU" : "CPU");
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
             DrawControllerDiagnostics(renderer, controller, input, cameraYaw,
                                       diagnosticWorldDirectionX, diagnosticWorldDirectionZ);
