@@ -280,14 +280,9 @@ void BuildInterior(Mesh& mesh) {
     Box(mesh, {-1.25f, 1.60f, 3.95f}, {0.55f, 2.40f, 3.98f}, Material::Sign, 0.5f);
 }
 
-Vec3 RotateY(Vec3 v, float yaw) {
-    const float c = cosf(yaw), s = sinf(yaw);
-    return {v.x * c + v.z * s, v.y, -v.x * s + v.z * c};
-}
-
 void AddPlayerSegment(Mesh& mesh, Vec3 root, float yaw, Vec3 a, Vec3 b,
                       float r0, float r1, Material material) {
-    Cylinder(mesh, root + RotateY(a, yaw), root + RotateY(b, yaw), r0, r1, material, 9);
+    Cylinder(mesh, root + RotateByGameYaw(a, yaw), root + RotateByGameYaw(b, yaw), r0, r1, material, 9);
 }
 
 }  // namespace
@@ -440,8 +435,8 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
             Vec3 p1{rx * cosf(a1), y, zShift + rz * sinf(a1)};
             Vec3 q0{rx * cosf(a0), y + 0.20f, zShift + rz * sinf(a0)};
             Vec3 q1{rx * cosf(a1), y + 0.20f, zShift + rz * sinf(a1)};
-            Quad(mesh, root + RotateY(p0, player.yaw), root + RotateY(q0, player.yaw),
-                 root + RotateY(q1, player.yaw), root + RotateY(p1, player.yaw), material, 0.08f, 0.2f);
+            Quad(mesh, root + RotateByGameYaw(p0, player.yaw), root + RotateByGameYaw(q0, player.yaw),
+                 root + RotateByGameYaw(q1, player.yaw), root + RotateByGameYaw(p1, player.yaw), material, 0.08f, 0.2f);
         }
     };
     torsoRing(0.70f, 0.26f, 0.16f, 0.0f, Material::Shirt);
@@ -449,11 +444,11 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
     torsoRing(1.10f, 0.37f, 0.18f, 0.0f, Material::Shirt);
     torsoRing(1.30f, 0.31f, 0.16f, 0.0f, Material::Shirt);
     AddPlayerSegment(mesh, root, player.yaw, {0.0f, 1.30f, 0.0f}, {0.0f, 1.48f, 0.0f}, 0.105f, 0.09f, Material::Skin);
-    Ellipsoid(mesh, root + RotateY({0.0f, 1.70f, -0.015f}, player.yaw), {0.19f, 0.25f, 0.18f}, Material::Skin, 8, 12);
-    Ellipsoid(mesh, root + RotateY({0.0f, 1.84f, 0.025f}, player.yaw), {0.195f, 0.12f, 0.185f}, Material::Wood, 5, 12);
-    Ellipsoid(mesh, root + RotateY({0.0f, 1.70f, -0.185f}, player.yaw), {0.045f, 0.055f, 0.055f}, Material::Skin, 4, 8);
+    Ellipsoid(mesh, root + RotateByGameYaw({0.0f, 1.70f, -0.015f}, player.yaw), {0.19f, 0.25f, 0.18f}, Material::Skin, 8, 12);
+    Ellipsoid(mesh, root + RotateByGameYaw({0.0f, 1.84f, 0.025f}, player.yaw), {0.195f, 0.12f, 0.185f}, Material::Wood, 5, 12);
+    Ellipsoid(mesh, root + RotateByGameYaw({0.0f, 1.70f, -0.185f}, player.yaw), {0.045f, 0.055f, 0.055f}, Material::Skin, 4, 8);
     for (float eyeX : {-0.065f, 0.065f}) {
-        Ellipsoid(mesh, root + RotateY({eyeX, 1.735f, -0.174f}, player.yaw), {0.018f, 0.018f, 0.012f}, Material::Metal, 3, 6);
+        Ellipsoid(mesh, root + RotateByGameYaw({eyeX, 1.735f, -0.174f}, player.yaw), {0.018f, 0.018f, 0.012f}, Material::Metal, 3, 6);
     }
     for (int side : {-1, 1}) {
         const float phase = side < 0 ? swing : counter;
@@ -462,7 +457,7 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
         const Vec3 hand{side * 0.43f, 0.63f, -sinf(phase) * 0.34f};
         AddPlayerSegment(mesh, root, player.yaw, shoulder, elbow, 0.12f, 0.095f, Material::Shirt);
         AddPlayerSegment(mesh, root, player.yaw, elbow, hand, 0.09f, 0.065f, Material::Skin);
-        Ellipsoid(mesh, root + RotateY(hand, player.yaw), {0.075f, 0.09f, 0.065f}, Material::Skin, 4, 8);
+        Ellipsoid(mesh, root + RotateByGameYaw(hand, player.yaw), {0.075f, 0.09f, 0.065f}, Material::Skin, 4, 8);
     }
     return mesh;
 }
@@ -545,8 +540,7 @@ bool CityWorld::Activate(const Interactable* interactable, Player& player) {
 Camera FollowCamera(const Player& player, float yaw, float pitch, float smoothX, float smoothZ) {
     const Vec3 target{player.position.x, player.position.y + 1.15f, player.position.z};
     const float horizontal = 5.4f * cosf(pitch);
-    const Vec3 offset{sinf(yaw) * horizontal, 2.2f + 5.4f * sinf(pitch),
-                      cosf(yaw) * horizontal};
+    const Vec3 offset = FollowCameraOffset(yaw, horizontal, 2.2f + 5.4f * sinf(pitch));
     Camera camera;
     camera.position = {smoothX + offset.x, player.position.y + offset.y, smoothZ + offset.z};
     camera.forward = Normalize(target - camera.position);

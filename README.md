@@ -22,6 +22,10 @@ The city is procedurally authored geometry and original generated materials, not
 - **D-pad up/down + Cross:** navigate/resume/restart the district; Circle resumes.
 - **WASD / arrows, Shift, E, P, Enter, Backspace, Escape:** keyboard fallback for development builds. Escape is the only normal app-exit path.
 
+The controller axis/button indices used by gameplay remain provisional until checked with the standalone diagnostic FPKG on the PS4. The diagnostic build now lists every SDL-reported axis as a raw signed value and every SDL-reported button as released/pressed, alongside the counts SDL reports; the display does not assign control names to those indices. It also shows ScePad stick/trigger values when the native read succeeds. For the pinned OpenOrbis SDL-PS4 v1.0 backend, inspection of `PS4_JoystickGetDeviceInstanceID` shows that `SDL_JoystickInstanceID()` is populated with `scePadGetHandle(...)`; the diagnostic guards against non-positive handles and reports the native read result. This verifies the handle path for that pinned backend, not the controller mapping or successful hardware reads on this build.
+
+The host engine smoke test also checks all eight camera-relative movement directions, five camera yaw angles, follow-camera placement, and that the player model's forward vector agrees with its travel direction. These are math/source tests only; they do not establish DS4 mapping on a PS4.
+
 ## Rendering technology and constraints
 
 The current slice still uses a CPU triangle rasterizer at 640x360, then scales the framebuffer to a 1280x720 SDL window surface. It is not an acceptable final renderer and it does **not** use the PS4 GPU.

@@ -46,8 +46,7 @@ struct FrameInput {
     bool menuDownPressed = false;
     bool quit = false;
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-    int joystickAxes = 0;
-    Sint16 rawAxes[6]{};
+    int padHandle = -1;
     OrbisPadData padData{};
     int padReadResult = -1;
 #endif
@@ -106,13 +105,6 @@ void Text(std::vector<uint32_t>& pixels, int width, int height, int x, int y,
     }
 }
 
-#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-Sint16 RawAxis(SDL_Joystick* joystick, int axis) {
-    if (!joystick || axis < 0 || axis >= SDL_JoystickNumAxes(joystick)) return 0;
-    return SDL_JoystickGetAxis(joystick, axis);
-}
-#endif
-
 float Axis(SDL_Joystick* joystick, int axis) {
     if (!joystick || axis >= SDL_JoystickNumAxes(joystick)) return 0.0f;
     float value = static_cast<float>(SDL_JoystickGetAxis(joystick, axis)) / 32767.0f;
@@ -154,11 +146,13 @@ FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
     }
     SDL_JoystickUpdate();
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-    input.joystickAxes = joystick ? SDL_JoystickNumAxes(joystick) : 0;
-    for (int axis = 0; axis < 6; ++axis) input.rawAxes[axis] = RawAxis(joystick, axis);
     if (joystick) {
-        const SDL_JoystickID instance = SDL_JoystickInstanceID(joystick);
-        input.padReadResult = scePadReadState(static_cast<int32_t>(instance), &input.padData);
+        // SDL-PS4 v1.0's PS4 joystick backend sets instance_id to the handle
+        // returned by scePadGetHandle(). It is therefore the correct ScePad
+        // handle for this pinned backend, not a generic SDL ID on other ports.
+        input.padHandle = static_cast<int>(SDL_JoystickInstanceID(joystick));
+        if (input.padHandle > 0)
+            input.padReadResult = scePadReadState(input.padHandle, &input.padData);
     }
 #endif
     input.moveX = Axis(joystick, 0) + (keys.right ? 1.0f : 0.0f) - (keys.left ? 1.0f : 0.0f);
@@ -222,37 +216,82 @@ void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& pla
 }
 
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-void DrawControllerDiagnostics(afterlife::SoftwareRenderer& renderer, const FrameInput& input,
-                               float cameraYaw, float worldDirectionX, float worldDirectionZ) {
+void DrawControllerDiagnostics(afterlife::SoftwareRenderer& renderer, SDL_Joystick* joystick,
+                               const FrameInput& input, float cameraYaw,
+                               float worldDirectionX, float worldDirectionZ) {
     std::vector<uint32_t>& pixels = renderer.MutablePixels();
     const int width = renderer.Width();
     const int height = renderer.Height();
-    const int panelWidth = std::min(410, width - 20);
-    Rect(pixels, width, height, 10, 72, panelWidth, 83, kUiPanel);
-    Rect(pixels, width, height, 10, 72, 3, 83, kUiAccent);
+    const int panelX = 10;
+    const int panelY = 72;
+    const int panelWidth = width - 20;
+    const int contentWidth = panelWidth - 20;
+    const int axisCount = joystick ? SDL_JoystickNumAxes(joystick) : 0;
+    const int buttonCount = joystick ? SDL_JoystickNumButtons(joystick) : 0;
+    const int axisCellWidth = 96;
+    const int buttonCellWidth = 56;
+    const int axisColumns = std::max(1, contentWidth / axisCellWidth);
+    const int buttonColumns = std::max(1, contentWidth / buttonCellWidth);
+    const int axisRows = axisCount > 0 ? (axisCount + axisColumns - 1) / axisColumns : 1;
+    const int buttonRows = buttonCount > 0 ? (buttonCount + buttonColumns - 1) / buttonColumns : 1;
+    const int axisTop = panelY + 58;
+    const int buttonsLabelY = axisTop + axisRows * 10 + 2;
+    const int buttonsTop = buttonsLabelY + 10;
+    const int mappedTop = buttonsTop + buttonRows * 10 + 2;
+    const int panelHeight = mappedTop - panelY + 22;
 
-    char line[96];
-    Text(pixels, width, height, 20, 78, "CONTROLLER DIAGNOSTICS", kUiPrimaryText, 1);
-    std::snprintf(line, sizeof(line), "PAD %d CONNECTED %d AXES %d",
-                  input.padReadResult, input.padData.connected ? 1 : 0, input.joystickAxes);
-    Text(pixels, width, height, 20, 88, line, kUiSecondaryText, 1);
-    std::snprintf(line, sizeof(line), "PAD L %03u %03u R %03u %03u",
-                  static_cast<unsigned>(input.padData.leftStick.x),
-                  static_cast<unsigned>(input.padData.leftStick.y),
-                  static_cast<unsigned>(input.padData.rightStick.x),
-                  static_cast<unsigned>(input.padData.rightStick.y));
-    Text(pixels, width, height, 20, 98, line, kUiPrimaryText, 1);
-    std::snprintf(line, sizeof(line), "SDL 0 %d 1 %d 4 %d 5 %d",
-                  input.rawAxes[0], input.rawAxes[1], input.rawAxes[4], input.rawAxes[5]);
-    Text(pixels, width, height, 20, 108, line, kUiSecondaryText, 1);
-    std::snprintf(line, sizeof(line), "MOVE X %0.2f Y %0.2f LOOK X %0.2f Y %0.2f",
+    Rect(pixels, width, height, panelX, panelY, panelWidth, panelHeight, kUiPanel);
+    Rect(pixels, width, height, panelX, panelY, 3, panelHeight, kUiAccent);
+
+    char line[112];
+    Text(pixels, width, height, panelX + 10, panelY + 6,
+         "RAW SDL INPUT - INDEXED, NOT MAPPED", kUiPrimaryText, 1);
+    std::snprintf(line, sizeof(line), "HANDLE %d  AXES %d  BUTTONS %d  HATS %d",
+                  input.padHandle, axisCount, buttonCount,
+                  joystick ? SDL_JoystickNumHats(joystick) : 0);
+    Text(pixels, width, height, panelX + 10, panelY + 16, line, kUiSecondaryText, 1);
+    std::snprintf(line, sizeof(line), "SCEPAD RESULT %d  CONNECTED %d",
+                  input.padReadResult, input.padReadResult == 0 && input.padData.connected ? 1 : 0);
+    Text(pixels, width, height, panelX + 10, panelY + 26, line, kUiSecondaryText, 1);
+    if (input.padReadResult == 0 && input.padData.connected) {
+        std::snprintf(line, sizeof(line), "PAD LS %03u %03u RS %03u %03u TRIG %03u %03u",
+                      static_cast<unsigned>(input.padData.leftStick.x),
+                      static_cast<unsigned>(input.padData.leftStick.y),
+                      static_cast<unsigned>(input.padData.rightStick.x),
+                      static_cast<unsigned>(input.padData.rightStick.y),
+                      static_cast<unsigned>(input.padData.analogButtons.l2),
+                      static_cast<unsigned>(input.padData.analogButtons.r2));
+        Text(pixels, width, height, panelX + 10, panelY + 36, line, kUiPrimaryText, 1);
+    } else {
+        Text(pixels, width, height, panelX + 10, panelY + 36,
+             "SCEPAD UNAVAILABLE - SDL VALUES BELOW ARE RAW", kUiSecondaryText, 1);
+    }
+
+    Text(pixels, width, height, panelX + 10, panelY + 48, "SDL AXES RAW SIGNED", kUiPrimaryText, 1);
+    for (int axis = 0; axis < axisCount; ++axis) {
+        const int column = axis % axisColumns;
+        const int row = axis / axisColumns;
+        std::snprintf(line, sizeof(line), "A%d %d", axis, SDL_JoystickGetAxis(joystick, axis));
+        Text(pixels, width, height, panelX + 10 + column * axisCellWidth,
+             axisTop + row * 10, line, kUiSecondaryText, 1);
+    }
+
+    Text(pixels, width, height, panelX + 10, buttonsLabelY, "SDL BUTTONS 0 RELEASED 1 PRESSED", kUiPrimaryText, 1);
+    for (int button = 0; button < buttonCount; ++button) {
+        const int column = button % buttonColumns;
+        const int row = button / buttonColumns;
+        std::snprintf(line, sizeof(line), "B%d %d", button,
+                      SDL_JoystickGetButton(joystick, button) ? 1 : 0);
+        Text(pixels, width, height, panelX + 10 + column * buttonCellWidth,
+             buttonsTop + row * 10, line, kUiSecondaryText, 1);
+    }
+
+    std::snprintf(line, sizeof(line), "GAME MOVE %0.2f %0.2f LOOK %0.2f %0.2f",
                   input.moveX, input.moveY, input.lookX, input.lookY);
-    Text(pixels, width, height, 20, 118, line, kUiPrimaryText, 1);
-    std::snprintf(line, sizeof(line), "DIR X %0.2f Z %0.2f YAW %0.2f",
+    Text(pixels, width, height, panelX + 10, mappedTop, line, kUiPrimaryText, 1);
+    std::snprintf(line, sizeof(line), "WORLD DIR X %0.2f Z %0.2f CAMERA YAW %0.2f",
                   worldDirectionX, worldDirectionZ, cameraYaw);
-    Text(pixels, width, height, 20, 128, line, kUiSecondaryText, 1);
-    Text(pixels, width, height, 20, 138, "DEADZONE 0.17 CENTER STICKS TO CHECK DRIFT",
-         kUiSecondaryText, 1);
+    Text(pixels, width, height, panelX + 10, mappedTop + 10, line, kUiSecondaryText, 1);
 }
 #endif
 
@@ -391,12 +430,11 @@ int main(int, char**) {
         if (!paused) {
             cameraYaw += input.lookX * dt * 1.9f;
             cameraPitch = afterlife::Clamp(cameraPitch - input.lookY * dt * 0.9f, -0.08f, 0.42f);
-            const float forwardX = sinf(cameraYaw), forwardZ = -cosf(cameraYaw);
-            const float rightX = cosf(cameraYaw), rightZ = sinf(cameraYaw);
-            float moveX = rightX * input.moveX + forwardX * input.moveY;
-            float moveZ = rightZ * input.moveX + forwardZ * input.moveY;
+            const afterlife::Vec3 movement = afterlife::CameraRelativeMove(
+                cameraYaw, input.moveX, input.moveY);
+            const float moveX = movement.x;
+            const float moveZ = movement.z;
             const float moveAmount = sqrtf(moveX * moveX + moveZ * moveZ);
-            if (moveAmount > 1.0f) { moveX /= moveAmount; moveZ /= moveAmount; }
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
             diagnosticWorldDirectionX = moveX;
             diagnosticWorldDirectionZ = moveZ;
@@ -404,7 +442,7 @@ int main(int, char**) {
             const float speed = input.run ? 4.25f : 2.35f;
             player.speed = moveAmount * speed;
             world.MovePlayer(player, {moveX * player.speed * dt, 0.0f, moveZ * player.speed * dt});
-            if (moveAmount > 0.08f) player.yaw = atan2f(moveX, -moveZ);
+            if (moveAmount > 0.08f) player.yaw = afterlife::YawFromDirection(moveX, moveZ);
             if (player.speed > 0.05f) player.gait += dt * (input.run ? 10.5f : 7.0f);
 
             const float follow = 1.0f - expf(-7.5f * dt);
@@ -443,7 +481,7 @@ int main(int, char**) {
         if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps);
         else DrawHud(renderer, player, world, nearby, "", shownFps);
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-        DrawControllerDiagnostics(renderer, input, cameraYaw,
+        DrawControllerDiagnostics(renderer, controller, input, cameraYaw,
                                   diagnosticWorldDirectionX, diagnosticWorldDirectionZ);
 #endif
         if (paused) DrawPauseMenu(renderer, pauseSelection);

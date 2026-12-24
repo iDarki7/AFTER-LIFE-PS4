@@ -4,7 +4,16 @@
 
 #include <cassert>
 #include <cstdint>
+#include <math.h>
 #include <vector>
+
+namespace {
+
+bool NearlyEqual(float a, float b, float epsilon = 0.0001f) {
+    return fabsf(a - b) <= epsilon;
+}
+
+}  // namespace
 
 int main() {
     using namespace afterlife;
@@ -24,6 +33,38 @@ int main() {
     assert(!menuAction.Pressed(true));
     assert(!menuAction.Pressed(false));
     assert(menuAction.Pressed(true));
+
+    const float diagonal = 0.70710678118f;
+    const float directions[8][2] = {
+        {0.0f, 1.0f}, {diagonal, diagonal}, {1.0f, 0.0f},
+        {diagonal, -diagonal}, {0.0f, -1.0f}, {-diagonal, -diagonal},
+        {-1.0f, 0.0f}, {-diagonal, diagonal}
+    };
+    const float cameraAngles[] = {0.0f, kPi * 0.5f, kPi, kPi * 1.5f, 0.37f};
+    for (float yaw : cameraAngles) {
+        const Vec3 heading = HeadingFromYaw(yaw);
+        const Vec3 right = RightFromYaw(yaw);
+        const Vec3 cameraOffset = FollowCameraOffset(yaw, 5.4f, 3.0f);
+        assert(NearlyEqual(Length(heading), 1.0f));
+        assert(NearlyEqual(Length(right), 1.0f));
+        assert(NearlyEqual(Dot(heading, right), 0.0f));
+        assert(NearlyEqual(cameraOffset.x * heading.x + cameraOffset.z * heading.z,
+                           -5.4f));
+        const Vec3 modelForward = RotateByGameYaw({0.0f, 0.0f, -1.0f}, yaw);
+        assert(NearlyEqual(modelForward.x, heading.x));
+        assert(NearlyEqual(modelForward.z, heading.z));
+
+        for (const auto& direction : directions) {
+            const Vec3 move = CameraRelativeMove(yaw, direction[0], direction[1]);
+            assert(NearlyEqual(Length(move), 1.0f));
+            assert(NearlyEqual(Dot(move, right), direction[0]));
+            assert(NearlyEqual(Dot(move, heading), direction[1]));
+            const float facingYaw = YawFromDirection(move.x, move.z);
+            const Vec3 facing = RotateByGameYaw({0.0f, 0.0f, -1.0f}, facingYaw);
+            assert(NearlyEqual(facing.x, move.x));
+            assert(NearlyEqual(facing.z, move.z));
+        }
+    }
 
     CityWorld world;
     Player player;

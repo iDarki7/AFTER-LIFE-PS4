@@ -39,4 +39,26 @@ inline Vec3 Lerp(Vec3 a, Vec3 b, float t) { return a + (b - a) * t; }
 inline float DistanceSquared(Vec3 a, Vec3 b) { const Vec3 d = a - b; return Dot(d, d); }
 inline float DegreesToRadians(float degrees) { return degrees * (kPi / 180.0f); }
 
+// Game yaw convention: yaw 0 faces world -Z, increasing yaw turns toward +X.
+inline Vec3 HeadingFromYaw(float yaw) { return {sinf(yaw), 0.0f, -cosf(yaw)}; }
+inline Vec3 RightFromYaw(float yaw) { return {cosf(yaw), 0.0f, sinf(yaw)}; }
+inline Vec3 FollowCameraOffset(float yaw, float horizontalDistance, float verticalOffset) {
+    const Vec3 heading = HeadingFromYaw(yaw);
+    return {-heading.x * horizontalDistance, verticalOffset,
+            -heading.z * horizontalDistance};
+}
+inline Vec3 CameraRelativeMove(float yaw, float strafe, float forward) {
+    Vec3 move = RightFromYaw(yaw) * strafe + HeadingFromYaw(yaw) * forward;
+    const float magnitude = sqrtf(move.x * move.x + move.z * move.z);
+    if (magnitude > 1.0f) move = move / magnitude;
+    return move;
+}
+inline float YawFromDirection(float directionX, float directionZ) {
+    return atan2f(directionX, -directionZ);
+}
+inline Vec3 RotateByGameYaw(Vec3 value, float yaw) {
+    const float c = cosf(yaw), s = sinf(yaw);
+    return {value.x * c - value.z * s, value.y, value.x * s + value.z * c};
+}
+
 }  // namespace afterlife
