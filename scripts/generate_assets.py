@@ -41,50 +41,97 @@ def grain(x, y, strength=8, seed=0):
     return (noise(x, y, seed) - 0.5) * strength + math.sin(x * 0.27 + y * 0.11) * strength * 0.12
 
 
+def tile_noise(x, y, cell, seed):
+    """Smooth, deterministic value noise that wraps exactly at the 256px tile edge."""
+    cells = SIZE // cell
+    fx, fy = x / cell, y / cell
+    ix, iy = math.floor(fx), math.floor(fy)
+    tx, ty = fx - ix, fy - iy
+    tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+
+    def value(px, py):
+        # Integer hash with an explicit periodic lattice; all scales divide SIZE.
+        n = ((px % cells) * 0x45d9f3b) ^ ((py % cells) * 0x119de1f3) ^ (seed * 0x3449)
+        n = (n ^ (n >> 16)) * 0x45d9f3b
+        n = (n ^ (n >> 16)) & 0xffffffff
+        return (n / 0xffffffff) * 2.0 - 1.0
+
+    a = value(ix, iy) * (1 - tx) + value(ix + 1, iy) * tx
+    b = value(ix, iy + 1) * (1 - tx) + value(ix + 1, iy + 1) * tx
+    return a * (1 - ty) + b * ty
+
+
 def asphalt(x, y):
-    n = grain(x, y, 18, 2) + grain(x // 3, y // 3, 8, 4)
-    speck = 13 if noise(x // 2, y // 2, 7) > 0.992 else 0
-    return (49 + n + speck, 53 + n + speck, 56 + n + speck)
+    # Fine aggregate over broad, subtle wear and a few darker repair patches.
+    broad = tile_noise(x, y, 64, 2) * 5 + tile_noise(x, y, 32, 11) * 2.6
+    aggregate = tile_noise(x, y, 4, 7) * 4.0 + tile_noise(x, y, 2, 19) * 2.0
+    patch = -5.0 if tile_noise(x, y, 32, 23) < -0.58 else 0.0
+    n = broad + aggregate + grain(x, y, 4, 2) + patch
+    speck = 10 if tile_noise(x, y, 2, 31) > 0.965 else 0
+    return (48 + n + speck, 51 + n + speck, 53 + n + speck)
 
 
 def paving(x, y):
-    # Large stone slabs, slight seams, worn aggregate and edge variation.
+    # Large cut-stone slabs with a recessed joint, bevel, and per-slab mineral variation.
     gx, gy = x % 64, y % 64
+    tile_x, tile_y = x // 64, y // 64
     seam = gx < 3 or gy < 3
-    n = grain(x, y, 11, 5)
-    if seam:
-        return (77 + n * 0.35, 82 + n * 0.35, 84 + n * 0.35)
     edge = min(gx, gy, 63 - gx, 63 - gy)
-    shade = -max(0, 7 - edge) * 0.6
-    return (139 + n + shade, 137 + n + shade, 129 + n + shade)
+    slab_tone = tile_noise(tile_x * 64 + 21, tile_y * 64 + 37, 64, 5) * 5
+    stone = tile_noise(x, y, 16, 13) * 3 + tile_noise(x, y, 8, 17) * 1.6
+    grain_detail = tile_noise(x, y, 2, 29) * 2 + grain(x, y, 5, 5)
+    if seam:
+        mortar = grain_detail * 0.25
+        return (76 + mortar, 79 + mortar, 80 + mortar)
+    bevel = -max(0, 7 - edge) * 0.72
+    n = slab_tone + stone + grain_detail + bevel
+    return (139 + n, 137 + n, 130 + n)
 
 
 def brick(x, y):
     row = y // 32
     shift = 32 if row & 1 else 0
     bx = (x + shift) % 64
-    mortar = (bx < 3 or y % 32 < 3)
+    local_y = y % 32
+    mortar = bx < 3 or local_y < 3
     if mortar:
-        n = grain(x, y, 8, 9)
-        return (105 + n, 102 + n, 94 + n)
-    n = grain(x, y, 14, 10)
-    weather = math.sin(x * 0.045) * 2 + math.sin(y * 0.08) * 2
-    return (145 + n + weather, 82 + n * 0.72 + weather, 59 + n * 0.60 + weather)
+        n = tile_noise(x, y, 8, 9) * 2 + grain(x, y, 4, 9)
+        return (103 + n, 100 + n, 93 + n)
+    brick_index = (x + shift) // 64
+    brick_tone = tile_noise(brick_index * 64 + 29, row * 32 + 11, 64, 33) * 8
+    edge = min(bx, 63 - bx, local_y, 31 - local_y)
+    bevel = -max(0, 5 - edge) * 0.72
+    pores = tile_noise(x, y, 4, 10) * 5 + tile_noise(x, y, 16, 21) * 3
+    n = brick_tone + bevel + pores + grain(x, y, 5, 10)
+    return (145 + n, 82 + n * 0.72, 59 + n * 0.60)
 
 
 def limestone(x, y):
-    n = grain(x, y, 9, 13)
-    seam = y % 64 < 2 or x % 96 < 1
+    # Running-bond ashlar courses, gentle mineral mottling and downward weathering.
+    row = y // 64
+    shift = 32 if row & 1 else 0
+    bx = (x + shift) % 64
+    by = y % 64
+    seam = by < 2 or bx < 2
+    n = tile_noise(x, y, 32, 13) * 3.8 + tile_noise(x, y, 8, 27) * 1.4
+    streak = (0.5 + 0.5 * math.sin((x + 9 * math.sin(y * math.pi / 128)) * math.pi / 32))
+    weather = -3.2 * streak * (0.5 + 0.5 * math.sin(y * math.pi / 64))
     if seam:
-        return (119 + n, 121 + n, 120 + n)
-    stain = math.sin(x * 0.027 + y * 0.013) * 3 + math.cos(y * 0.05) * 2
-    return (184 + n + stain, 179 + n + stain, 165 + n + stain)
+        return (119 + n * 0.35, 121 + n * 0.35, 119 + n * 0.35)
+    edge = min(bx, 63 - bx, by, 63 - by)
+    bevel = -max(0, 4 - edge) * 0.55
+    value = n + weather + bevel + grain(x, y, 4, 13)
+    return (184 + value, 179 + value, 165 + value)
 
 
 def glass(x, y):
-    n = grain(x, y, 7, 15)
-    reflection = 16 * (0.5 + 0.5 * math.sin((x + y * 0.42) * 0.027))
-    return (43 + n + reflection, 77 + n + reflection, 94 + n + reflection)
+    n = tile_noise(x, y, 16, 15) * 2.2 + grain(x, y, 3, 15)
+    # Broad, soft sky reflections and narrow vertical glints suggest real glazing.
+    band = 0.5 + 0.5 * math.sin(2 * math.pi * (x + 13 * math.sin(y * math.pi / 128)) / SIZE)
+    vertical_glint = max(0.0, 1.0 - abs((x % 96) - 19) / 8.0)
+    reflection = 7.0 + band * 13.0 + vertical_glint * 9.0
+    return (39 + n + reflection * 0.48, 71 + n + reflection * 0.78,
+            87 + n + reflection)
 
 
 def metal(x, y):

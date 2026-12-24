@@ -126,6 +126,28 @@ void AddWindow(Mesh& mesh, float x, float y, float z, float width, float height,
     }
 }
 
+void AddStorefrontAwning(Mesh& mesh, float x0, float x1, float wallZ, int style) {
+    const float span = x1 - x0;
+    if (span < 0.55f) return;
+    const int panels = std::max(1, static_cast<int>(span / 1.05f));
+    const float panelWidth = span / panels;
+    for (int panel = 0; panel < panels; ++panel) {
+        const float left = x0 + panel * panelWidth + 0.025f;
+        const float right = x0 + (panel + 1) * panelWidth - 0.025f;
+        if (right <= left) continue;
+        const Material fabric = ((panel + style) & 1) ? Material::RoadPaint : Material::Sign;
+        const float backZ = wallZ + 0.20f;
+        const float frontZ = wallZ + 0.88f;
+        const float backY = 2.46f;
+        const float frontY = 2.21f;
+        // Sloped fabric canopy and hanging valance: simple static geometry, no new draw calls.
+        Quad(mesh, {left, backY, backZ}, {left, frontY, frontZ},
+             {right, frontY, frontZ}, {right, backY, backZ}, fabric, 0.65f, 0.9f);
+        Quad(mesh, {right, 1.99f, frontZ}, {right, frontY, frontZ},
+             {left, frontY, frontZ}, {left, 1.99f, frontZ}, fabric, 0.65f, 0.28f);
+    }
+}
+
 void AddSideWindow(Mesh& mesh, float wallX, float y, float z, float width, float height, bool facesPositiveX) {
     const float x = wallX + (facesPositiveX ? 0.06f : -0.06f);
     const float direction = facesPositiveX ? 1.0f : -1.0f;
@@ -199,6 +221,8 @@ void AddBuilding(Mesh& mesh, std::vector<Collider>& colliders, float cx, float c
          {doorX + 0.76f, 2.20f, z1 + 0.30f}, {doorX + 0.76f, 0.08f, z1 + 0.30f}, Material::Wood, 0.8f, 2.0f);
     Box(mesh, {x0 + 0.45f, 0.48f, z1 + 0.12f}, {doorX - 0.32f, 2.55f, z1 + 0.18f}, Material::Glass, 0.8f);
     Box(mesh, {doorX + 1.15f, 0.48f, z1 + 0.12f}, {x1 - 0.45f, 2.55f, z1 + 0.18f}, Material::Glass, 0.8f);
+    AddStorefrontAwning(mesh, x0 + 0.42f, doorX - 0.29f, z1, style);
+    AddStorefrontAwning(mesh, doorX + 1.12f, x1 - 0.42f, z1, style + 1);
     Box(mesh, {x0 + 0.10f, 2.65f, z1 + 0.12f}, {x1 - 0.10f, 3.05f, z1 + 0.32f}, Material::Sign, 1.0f);
     if ((style & 1) != 0) {
         Box(mesh, {x0 + 0.10f, 3.0f, z1 + 0.22f}, {x1 - 0.10f, 3.16f, z1 + 1.12f}, Material::Wood, 0.6f);
