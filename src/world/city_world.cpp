@@ -18,14 +18,15 @@ float Hash01(int a, int b, int c) {
     return static_cast<float>(n & 0xffffu) / 65535.0f;
 }
 
-float FaceLight(Vec3 a, Vec3 b, Vec3 c) {
-    const Vec3 normal = Normalize(Cross(b - a, c - a));
+float FaceLight(Vec3 normal) {
+    normal = Normalize(normal);
     const Vec3 sun = Normalize({-0.42f, 0.88f, 0.26f});
     return Clamp(0.56f + std::max(0.0f, Dot(normal, sun)) * 0.54f, 0.48f, 1.12f);
 }
 
 void AddTriangle(Mesh& mesh, Vertex a, Vertex b, Vertex c, Material material) {
-    const float light = FaceLight(a.position, b.position, c.position);
+    const Vec3 normal = Cross(b.position - a.position, c.position - a.position);
+    const float light = FaceLight(normal);
     a.light *= light;
     b.light *= light;
     c.light *= light;
@@ -33,6 +34,8 @@ void AddTriangle(Mesh& mesh, Vertex a, Vertex b, Vertex c, Material material) {
     triangle.v[0] = a;
     triangle.v[1] = b;
     triangle.v[2] = c;
+    triangle.center = (a.position + b.position + c.position) / 3.0f;
+    triangle.normal = normal;
     triangle.material = material;
     mesh.triangles.push_back(triangle);
 }
@@ -500,6 +503,45 @@ bool CityWorld::MovePlayer(Player& player, Vec3 displacement) const {
     const bool moved = DistanceSquared(candidate, player.position) > 0.000001f;
     player.position = candidate;
     return moved;
+}
+
+size_t CityWorld::StaticTriangleCount() const {
+    size_t count = interior_.triangles.size();
+    for (const Chunk& chunk : chunks_) count += chunk.mesh.triangles.size();
+    return count;
+}
+
+size_t CityWorld::GeometryStorageBytes() const {
+    size_t bytes = interior_.triangles.capacity() * sizeof(Triangle);
+    for (const Chunk& chunk : chunks_) bytes += chunk.mesh.triangles.capacity() * sizeof(Triangle);
+    return bytes;
+}
+
+bool CityWorld::VehiclePositionClear(Vec3 position, float radius) const {
+    if (inside_ || radius < 0.0f || position.x - radius < -88.0f || position.x + radius > 88.0f ||
+        position.z - radius < -88.0f || position.z + radius > 88.0f) return false;
+    for (const Collider& collider : colliders_) {
+        if (position.x + radius > collider.minX && position.x - radius < collider.maxX &&
+            position.z + radius > collider.minZ && position.z - radius < collider.maxZ) return false;
+    }
+    return true;
+}
+
+bool CityWorld::MoveVehicle(Vec3& position, Vec3 displacement, float radius) const {
+    if (inside_ || radius <= 0.0f) return false;
+    const Vec3 start = position;
+    const float distance = std::max(fabsf(displacement.x), fabsf(displacement.z));
+    const int steps = std::max(1, std::min(16, static_cast<int>(ceilf(distance / std::max(0.25f, radius * 0.45f)))));
+    const Vec3 step = displacement / static_cast<float>(steps);
+    for (int i = 0; i < steps; ++i) {
+        Vec3 candidate = position;
+        candidate.x += step.x;
+        if (VehiclePositionClear(candidate, radius)) position.x = candidate.x;
+        candidate = position;
+        candidate.z += step.z;
+        if (VehiclePositionClear(candidate, radius)) position.z = candidate.z;
+    }
+    return DistanceSquared(start, position) > 0.000001f;
 }
 
 const Interactable* CityWorld::NearestInteractable(Vec3 position) const {

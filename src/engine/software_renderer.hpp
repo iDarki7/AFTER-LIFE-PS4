@@ -35,6 +35,8 @@ struct Vertex {
 
 struct Triangle {
     Vertex v[3];
+    Vec3 center;
+    Vec3 normal;
     Material material = Material::Limestone;
 };
 
@@ -52,6 +54,27 @@ struct Camera {
     float verticalFov = 64.0f;
 };
 
+inline bool MeshInCameraFrustum(const Mesh& mesh, const Camera& camera,
+                                int viewportWidth, int viewportHeight) {
+    if (mesh.radius <= 0.0f || viewportWidth <= 0 || viewportHeight <= 0) return true;
+    const Vec3 forward = Normalize(camera.forward);
+    const Vec3 right = Normalize(Cross(forward, camera.up));
+    const Vec3 cameraUp = Normalize(Cross(right, forward));
+    const Vec3 delta = mesh.center - camera.position;
+    const float maxDistance = 250.0f + mesh.radius;
+    if (DistanceSquared(delta, {}) > maxDistance * maxDistance) return false;
+    const float depth = Dot(delta, forward);
+    if (depth + mesh.radius < 0.12f) return false;
+    const float tanVertical = tanf(DegreesToRadians(camera.verticalFov) * 0.5f);
+    const float tanHorizontal = tanVertical * static_cast<float>(viewportWidth) / viewportHeight;
+    const float horizontalRadius = mesh.radius * sqrtf(1.0f + tanHorizontal * tanHorizontal);
+    const float verticalRadius = mesh.radius * sqrtf(1.0f + tanVertical * tanVertical);
+    const float projectedDepth = std::max(0.0f, depth);
+    if (fabsf(Dot(delta, right)) > projectedDepth * tanHorizontal + horizontalRadius) return false;
+    if (fabsf(Dot(delta, cameraUp)) > projectedDepth * tanVertical + verticalRadius) return false;
+    return true;
+}
+
 class SoftwareRenderer {
 public:
     SoftwareRenderer(int width, int height);
@@ -67,6 +90,7 @@ public:
     const uint32_t* TexturePixels(Material material) const;
     int TextureWidth(Material material) const;
     int TextureHeight(Material material) const;
+    size_t TextureBytes() const;
 
 private:
     struct Texture {
@@ -92,7 +116,8 @@ private:
     uint64_t rasterized_ = 0;
 
     bool LoadBmp(Texture& texture, const std::string& path);
-    void DrawTriangle(const Triangle& triangle, Vec3 right, Vec3 cameraUp, Vec3 forward,
+    void DrawTriangle(const Triangle& triangle, Vec3 cameraPosition,
+                      Vec3 right, Vec3 cameraUp, Vec3 forward,
                       float focal, float centerX, float centerY);
     void Rasterize(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
                    Material material);

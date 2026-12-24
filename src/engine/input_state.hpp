@@ -9,6 +9,7 @@ struct KeyboardState {
     bool left = false;
     bool right = false;
     bool run = false;
+    bool brake = false;
     bool interact = false;
     bool pause = false;
     bool confirm = false;

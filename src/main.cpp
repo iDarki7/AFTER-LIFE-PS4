@@ -2,6 +2,7 @@
 #include "engine/piglet_renderer.hpp"
 #include "engine/software_renderer.hpp"
 #include "world/city_world.hpp"
+#include "world/vehicle_system.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -33,12 +34,19 @@ constexpr uint32_t kUiPrimaryText = 0xffffffffu;
 constexpr uint32_t kUiSecondaryText = 0xffccccccu;
 constexpr uint32_t kUiWarmIdentity = 0xffe5d2b4u;
 
+double PerformanceMilliseconds() {
+    static const Uint64 frequency = SDL_GetPerformanceFrequency();
+    if (frequency == 0) return static_cast<double>(SDL_GetTicks());
+    return static_cast<double>(SDL_GetPerformanceCounter()) * 1000.0 / static_cast<double>(frequency);
+}
+
 struct FrameInput {
     float moveX = 0.0f;
     float moveY = 0.0f;
     float lookX = 0.0f;
     float lookY = 0.0f;
     bool run = false;
+    bool brake = false;
     bool interactPressed = false;
     bool pausePressed = false;
     bool confirmPressed = false;
@@ -137,9 +145,10 @@ FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
                 case SDLK_a: case SDLK_LEFT: keys.left = pressed; break;
                 case SDLK_d: case SDLK_RIGHT: keys.right = pressed; break;
                 case SDLK_LSHIFT: case SDLK_RSHIFT: keys.run = pressed; break;
+                case SDLK_SPACE: keys.brake = pressed; break;
                 case SDLK_e: keys.interact = pressed; break;
                 case SDLK_p: keys.pause = pressed; break;
-                case SDLK_RETURN: case SDLK_SPACE: keys.confirm = pressed; break;
+                case SDLK_RETURN: keys.confirm = pressed; break;
                 case SDLK_BACKSPACE: keys.cancel = pressed; break;
                 default: break;
             }
@@ -165,6 +174,7 @@ FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
     input.interactPressed = interactNow && !previousInteract;
     previousInteract = interactNow;
     input.run = Button(joystick, kRunButton) || Button(joystick, 12) || keys.run;
+    input.brake = Button(joystick, 18) || keys.brake;
 
     // OpenOrbis SDL-PS4 maps OPTIONS to joystick button 9. It used to be treated
     // as an immediate quit, sending a held button straight into teardown. Use a
@@ -386,6 +396,17 @@ int main(int, char**) {
 
     afterlife::CityWorld world;
     afterlife::Player player;
+    afterlife::VehicleSystem vehicles;
+    const size_t softwareFramebufferBytes = static_cast<size_t>(renderer.Width()) * renderer.Height() *
+                                            (sizeof(uint32_t) + sizeof(float));
+    std::fprintf(stderr,
+        "[AFTER-LIFE MEMORY EST] world_triangles=%zu world_geometry_bytes=%zu vehicle_geometry_bytes=%zu "
+        "cpu_textures_bytes=%zu software_color_depth_bytes=%zu gpu_material_textures_est=%zu "
+        "gpu_ui_texture_est=%zu\n",
+        world.StaticTriangleCount(), world.GeometryStorageBytes(), vehicles.GeometryStorageBytes(),
+        renderer.TextureBytes(), softwareFramebufferBytes, renderer.TextureBytes(),
+        static_cast<size_t>(kRenderWidth) * kRenderHeight * sizeof(uint32_t));
+    float vehicleCameraOrbit = 0.0f;
     float cameraYaw = 0.0f;
     float cameraPitch = 0.12f;
     float smoothX = player.position.x;
@@ -401,9 +422,12 @@ int main(int, char**) {
     bool paused = false;
     int pauseSelection = 0;
     Uint32 diagnosticsStart = previousTicks;
-    uint64_t updateMilliseconds = 0;
-    uint64_t renderMilliseconds = 0;
-    uint64_t presentMilliseconds = 0;
+    double updateMilliseconds = 0.0;
+    double sceneBuildMilliseconds = 0.0;
+    double renderSubmitMilliseconds = 0.0;
+    double uiMilliseconds = 0.0;
+    double presentMilliseconds = 0.0;
+    double totalFrameMilliseconds = 0.0;
     uint64_t diagnosticsFrames = 0;
     uint64_t lastSubmitted = 0;
     uint64_t lastRasterized = 0;
@@ -413,6 +437,7 @@ int main(int, char**) {
 #endif
 
     while (true) {
+        const double frameProfileStart = PerformanceMilliseconds();
         const Uint32 frameStarted = SDL_GetTicks();
         FrameInput input = ReadInput(controller, previousInteract);
         if (input.quit) break;
@@ -430,6 +455,8 @@ int main(int, char**) {
             } else if (input.confirmPressed && pauseSelection == 1) {
                 world.Build();
                 player = afterlife::Player{};
+                vehicles.Reset();
+                vehicleCameraOrbit = 0.0f;
                 cameraYaw = 0.0f;
                 cameraPitch = 0.12f;
                 smoothX = player.position.x;
@@ -440,29 +467,37 @@ int main(int, char**) {
             }
         }
 
-        const Uint32 updateStarted = SDL_GetTicks();
+        const double updateStarted = PerformanceMilliseconds();
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
         diagnosticWorldDirectionX = 0.0f;
         diagnosticWorldDirectionZ = 0.0f;
 #endif
         if (!paused) {
-            cameraYaw += input.lookX * dt * 1.9f;
             cameraPitch = afterlife::Clamp(cameraPitch - input.lookY * dt * 0.9f, -0.08f, 0.42f);
-            const afterlife::Vec3 movement = afterlife::CameraRelativeMove(
-                cameraYaw, input.moveX, input.moveY);
-            const float moveX = movement.x;
-            const float moveZ = movement.z;
-            const float moveAmount = sqrtf(moveX * moveX + moveZ * moveZ);
+            if (vehicles.ActiveVehicleIndex() >= 0) {
+                vehicleCameraOrbit += input.lookX * dt * 1.9f;
+                const float throttle = input.run ? 1.0f : input.moveY;
+                vehicles.Update(world, player, throttle, input.moveX, input.brake, dt);
+                const float targetYaw = vehicles.GetVehicle(static_cast<size_t>(vehicles.ActiveVehicleIndex())).yaw + vehicleCameraOrbit;
+                const float yawDelta = atan2f(sinf(targetYaw - cameraYaw), cosf(targetYaw - cameraYaw));
+                cameraYaw += yawDelta * (1.0f - expf(-5.0f * dt));
+            } else {
+                cameraYaw += input.lookX * dt * 1.9f;
+                const afterlife::Vec3 movement = afterlife::CameraRelativeMove(
+                    cameraYaw, input.moveX, input.moveY);
+                const float moveX = movement.x;
+                const float moveZ = movement.z;
+                const float moveAmount = sqrtf(moveX * moveX + moveZ * moveZ);
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-            diagnosticWorldDirectionX = moveX;
-            diagnosticWorldDirectionZ = moveZ;
+                diagnosticWorldDirectionX = moveX;
+                diagnosticWorldDirectionZ = moveZ;
 #endif
-            const float speed = input.run ? 4.25f : 2.35f;
-            player.speed = moveAmount * speed;
-            world.MovePlayer(player, {moveX * player.speed * dt, 0.0f, moveZ * player.speed * dt});
-            if (moveAmount > 0.08f) player.yaw = afterlife::YawFromDirection(moveX, moveZ);
-            if (player.speed > 0.05f) player.gait += dt * (input.run ? 10.5f : 7.0f);
-
+                const float speed = input.run ? 4.25f : 2.35f;
+                player.speed = moveAmount * speed;
+                world.MovePlayer(player, {moveX * player.speed * dt, 0.0f, moveZ * player.speed * dt});
+                if (moveAmount > 0.08f) player.yaw = afterlife::YawFromDirection(moveX, moveZ);
+                if (player.speed > 0.05f) player.gait += dt * (input.run ? 10.5f : 7.0f);
+            }
             const float follow = 1.0f - expf(-7.5f * dt);
             smoothX = afterlife::Lerp(smoothX, player.position.x, follow);
             smoothZ = afterlife::Lerp(smoothZ, player.position.z, follow);
@@ -470,30 +505,65 @@ int main(int, char**) {
             player.speed = 0.0f;
         }
 
-        afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
-        std::vector<const afterlife::Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
-        afterlife::Mesh playerMesh = world.BuildPlayerMesh(player);
-        meshes.push_back(&playerMesh);
-
+        const int nearbyVehicleBeforeInteraction = vehicles.NearbyVehicle(player.position);
         const afterlife::Interactable* nearby = world.NearestInteractable(player.position);
-        if (!paused && input.interactPressed && nearby) {
-            if (world.Activate(nearby, player)) {
-                cameraYaw = player.yaw;
+        if (!paused && input.interactPressed) {
+            if (vehicles.ActiveVehicleIndex() >= 0) {
+                if (vehicles.TryExit(player, world)) {
+                    vehicleCameraOrbit = 0.0f;
+                    cameraYaw = player.yaw;
+                    smoothX = player.position.x;
+                    smoothZ = player.position.z;
+                    message = "EXITED VEHICLE";
+                    messageUntil = now + 1600;
+                } else {
+                    message = "BLOCKED - CANNOT EXIT HERE";
+                    messageUntil = now + 1600;
+                }
+            } else if (nearbyVehicleBeforeInteraction >= 0 && vehicles.TryEnterNearest(player, world)) {
+                const afterlife::Vehicle& vehicle = vehicles.GetVehicle(
+                    static_cast<size_t>(vehicles.ActiveVehicleIndex()));
+                vehicleCameraOrbit = 0.0f;
+                cameraYaw = vehicle.yaw;
                 smoothX = player.position.x;
                 smoothZ = player.position.z;
-                message = world.IsInside() ? "APARTMENT INTERIOR" : "BACK ON THE STREET";
-                messageUntil = now + 1800;
-            } else {
-                message = "BUS ROUTE 04 - RIVERSIDE / OLD SOUQ";
-                messageUntil = now + 2400;
+                message = vehicle.kind == afterlife::VehicleKind::Car ? "DRIVING CAR - R2 ACCELERATE" : "RIDING BIKE - R2 ACCELERATE";
+                messageUntil = now + 2000;
+            } else if (nearby) {
+                if (world.Activate(nearby, player)) {
+                    cameraYaw = player.yaw;
+                    smoothX = player.position.x;
+                    smoothZ = player.position.z;
+                    message = world.IsInside() ? "APARTMENT INTERIOR" : "BACK ON THE STREET";
+                    messageUntil = now + 1800;
+                } else {
+                    message = "BUS ROUTE 04 - RIVERSIDE / OLD SOUQ";
+                    messageUntil = now + 2400;
+                }
             }
         }
-        updateMilliseconds += SDL_GetTicks() - updateStarted;
+
+        updateMilliseconds += PerformanceMilliseconds() - updateStarted;
+        const double sceneBuildStarted = PerformanceMilliseconds();
+        afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
+        std::vector<const afterlife::Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
+        if (vehicles.ActiveVehicleIndex() < 0) {
+            afterlife::Mesh playerMesh = world.BuildPlayerMesh(player);
+            meshes.push_back(&playerMesh);
+        }
+        if (!world.IsInside()) {
+            for (size_t i = 0; i < 2; ++i) {
+                if (afterlife::DistanceSquared(vehicles.GetVehicle(i).position, camera.position) < 125.0f * 125.0f)
+                    meshes.push_back(&vehicles.GetMesh(i));
+            }
+        }
+        const int nearbyVehicle = vehicles.NearbyVehicle(player.position);
+        sceneBuildMilliseconds += PerformanceMilliseconds() - sceneBuildStarted;
 
         if (useGpuRenderer)
             std::fill(renderer.MutablePixels().begin(), renderer.MutablePixels().end(), 0x00000000u);
 
-        const Uint32 renderStarted = SDL_GetTicks();
+        const double renderStarted = PerformanceMilliseconds();
         if (useGpuRenderer && !gpuRenderer.RenderScene(meshes, camera)) {
             std::fprintf(stderr, "Piglet scene rendering failed; switching to software fallback.\n");
             gpuRenderer.Shutdown();
@@ -501,13 +571,25 @@ int main(int, char**) {
             if (!createSoftwareDisplay()) break;
         }
         if (!useGpuRenderer) renderer.Render(meshes, camera);
-        renderMilliseconds += SDL_GetTicks() - renderStarted;
+        renderSubmitMilliseconds += PerformanceMilliseconds() - renderStarted;
         lastSubmitted = useGpuRenderer ? gpuRenderer.TrianglesSubmitted() : renderer.TrianglesSubmitted();
         lastRasterized = useGpuRenderer ? gpuRenderer.TrianglesDrawn() : renderer.TrianglesRasterized();
 
+        const double uiStarted = PerformanceMilliseconds();
         auto drawUi = [&]() {
-            if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps, useGpuRenderer ? "GPU" : "CPU");
-            else DrawHud(renderer, player, world, nearby, "", shownFps, useGpuRenderer ? "GPU" : "CPU");
+            if (now < messageUntil) {
+                DrawHud(renderer, player, world, nullptr, message, shownFps, useGpuRenderer ? "GPU" : "CPU");
+            } else if (vehicles.ActiveVehicleIndex() >= 0) {
+                DrawHud(renderer, player, world, nullptr, "SQUARE EXIT  R2 DRIVE  L2 BRAKE", shownFps,
+                        useGpuRenderer ? "GPU" : "CPU");
+            } else if (nearbyVehicle >= 0) {
+                const char* name = vehicles.VehicleName(static_cast<size_t>(nearbyVehicle));
+                const std::string prompt = std::string("SQUARE DRIVE ") + name;
+                DrawHud(renderer, player, world, nullptr, prompt, shownFps,
+                        useGpuRenderer ? "GPU" : "CPU");
+            } else {
+                DrawHud(renderer, player, world, nearby, "", shownFps, useGpuRenderer ? "GPU" : "CPU");
+            }
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
             DrawControllerDiagnostics(renderer, controller, input, cameraYaw,
                                       diagnosticWorldDirectionX, diagnosticWorldDirectionZ);
@@ -515,8 +597,9 @@ int main(int, char**) {
             if (paused) DrawPauseMenu(renderer, pauseSelection);
         };
         drawUi();
+        uiMilliseconds += PerformanceMilliseconds() - uiStarted;
 
-        const Uint32 presentStarted = SDL_GetTicks();
+        const double presentStarted = PerformanceMilliseconds();
         if (useGpuRenderer) {
             if (!gpuRenderer.PresentOverlay(renderer.Pixels(), kRenderWidth, kRenderHeight)) {
                 std::fprintf(stderr, "Piglet presentation failed; switching to software fallback.\n");
@@ -539,7 +622,8 @@ int main(int, char**) {
                 SDL_UpdateWindowSurface(window);
             }
         }
-        presentMilliseconds += SDL_GetTicks() - presentStarted;
+        presentMilliseconds += PerformanceMilliseconds() - presentStarted;
+        totalFrameMilliseconds += PerformanceMilliseconds() - frameProfileStart;
 
         ++fpsFrames;
         ++diagnosticsFrames;
@@ -552,16 +636,22 @@ int main(int, char**) {
         if (completed - diagnosticsStart >= 3000) {
             const float frames = static_cast<float>(diagnosticsFrames);
             std::fprintf(stderr,
-                "[AFTER-LIFE PERF] fps=%.1f update_ms=%.2f cpu_render_ms=%.2f present_ms=%.2f triangles=%llu/%llu paused=%d\n",
-                shownFps, static_cast<float>(updateMilliseconds) / frames,
-                static_cast<float>(renderMilliseconds) / frames,
-                static_cast<float>(presentMilliseconds) / frames,
+                "[AFTER-LIFE PERF] backend=%s fps=%.1f frame_ms=%.2f update_ms=%.3f scene_ms=%.3f "
+                "render_submit_ms=%.3f ui_ms=%.3f present_swap_ms=%.3f triangles=%llu/%llu paused=%d vehicle=%d\n",
+                useGpuRenderer ? "GPU" : "CPU", shownFps,
+                totalFrameMilliseconds / frames, updateMilliseconds / frames,
+                sceneBuildMilliseconds / frames, renderSubmitMilliseconds / frames,
+                uiMilliseconds / frames, presentMilliseconds / frames,
                 static_cast<unsigned long long>(lastSubmitted),
-                static_cast<unsigned long long>(lastRasterized), paused ? 1 : 0);
+                static_cast<unsigned long long>(lastRasterized), paused ? 1 : 0,
+                vehicles.ActiveVehicleIndex());
             diagnosticsStart = completed;
-            updateMilliseconds = 0;
-            renderMilliseconds = 0;
-            presentMilliseconds = 0;
+            updateMilliseconds = 0.0;
+            sceneBuildMilliseconds = 0.0;
+            renderSubmitMilliseconds = 0.0;
+            uiMilliseconds = 0.0;
+            presentMilliseconds = 0.0;
+            totalFrameMilliseconds = 0.0;
             diagnosticsFrames = 0;
         }
 

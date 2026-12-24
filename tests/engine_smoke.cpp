@@ -1,6 +1,7 @@
 #include "engine/input_state.hpp"
 #include "engine/software_renderer.hpp"
 #include "world/city_world.hpp"
+#include "world/vehicle_system.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -20,11 +21,11 @@ int main() {
 
     KeyboardState keyboard;
     keyboard.up = keyboard.down = keyboard.left = keyboard.right = true;
-    keyboard.run = keyboard.interact = keyboard.pause = true;
+    keyboard.run = keyboard.brake = keyboard.interact = keyboard.pause = true;
     keyboard.confirm = keyboard.cancel = true;
     keyboard.Clear();
     assert(!keyboard.up && !keyboard.down && !keyboard.left && !keyboard.right);
-    assert(!keyboard.run && !keyboard.interact && !keyboard.pause);
+    assert(!keyboard.run && !keyboard.brake && !keyboard.interact && !keyboard.pause);
     assert(!keyboard.confirm && !keyboard.cancel);
 
     ButtonEdge menuAction;
@@ -66,6 +67,18 @@ int main() {
         }
     }
 
+    Camera cullingCamera;
+    cullingCamera.position = {0.0f, 0.0f, 0.0f};
+    cullingCamera.forward = {0.0f, 0.0f, -1.0f};
+    Mesh visibleSphere;
+    visibleSphere.center = {0.0f, 0.0f, -5.0f};
+    visibleSphere.radius = 1.0f;
+    assert(MeshInCameraFrustum(visibleSphere, cullingCamera, 640, 360));
+    visibleSphere.center = {0.0f, 0.0f, 5.0f};
+    assert(!MeshInCameraFrustum(visibleSphere, cullingCamera, 640, 360));
+    visibleSphere.center = {1000.0f, 0.0f, -5.0f};
+    assert(!MeshInCameraFrustum(visibleSphere, cullingCamera, 640, 360));
+
     CityWorld world;
     Player player;
     const Vec3 original = player.position;
@@ -86,6 +99,48 @@ int main() {
     assert(exit && exit->kind == InteractionKind::ExitInterior);
     assert(world.Activate(exit, player));
     assert(!world.IsInside());
+
+    VehicleSystem vehicles;
+    assert(world.VehiclePositionClear(vehicles.GetVehicle(0).position,
+                                     vehicles.GetVehicle(0).collisionRadius));
+    assert(world.VehiclePositionClear(vehicles.GetVehicle(1).position,
+                                     vehicles.GetVehicle(1).collisionRadius));
+    assert(vehicles.GetMesh(0).triangles.size() > 150);
+    assert(vehicles.GetMesh(1).triangles.size() > 80);
+
+    player.position = {19.5f, 0.0f, 52.0f};
+    assert(vehicles.NearbyVehicle(player.position) == 0);
+    assert(vehicles.TryEnterNearest(player, world));
+    assert(vehicles.ActiveVehicleIndex() == 0);
+    const Vec3 carStart = player.position;
+    for (int frame = 0; frame < 45; ++frame)
+        vehicles.Update(world, player, 1.0f, 0.35f, false, 1.0f / 30.0f);
+    assert(DistanceSquared(carStart, player.position) > 1.0f);
+    assert(fabsf(vehicles.GetVehicle(0).wheelRotation) > 1.0f);
+    assert(fabsf(vehicles.GetVehicle(0).yaw) > 0.05f);
+    const float carSpeed = vehicles.GetVehicle(0).speed;
+    vehicles.Update(world, player, 0.0f, 0.0f, true, 1.0f / 30.0f);
+    assert(vehicles.GetVehicle(0).speed < carSpeed);
+    assert(vehicles.TryExit(player, world));
+    assert(vehicles.ActiveVehicleIndex() == -1);
+
+    player.position = {12.5f, 0.0f, 55.0f};
+    assert(vehicles.NearbyVehicle(player.position) == 1);
+    assert(vehicles.TryEnterNearest(player, world));
+    assert(vehicles.ActiveVehicleIndex() == 1);
+    const Vec3 bikeStart = player.position;
+    for (int frame = 0; frame < 45; ++frame)
+        vehicles.Update(world, player, 1.0f, -0.25f, false, 1.0f / 30.0f);
+    assert(DistanceSquared(bikeStart, player.position) > 1.0f);
+    assert(fabsf(vehicles.GetVehicle(1).wheelRotation) > 1.0f);
+    assert(vehicles.TryExit(player, world));
+    assert(vehicles.ActiveVehicleIndex() == -1);
+
+    Vec3 approachingWall{23.0f, 0.0f, 36.0f};
+    assert(world.VehiclePositionClear(approachingWall, 1.65f));
+    world.MoveVehicle(approachingWall, {8.0f, 0.0f, 0.0f}, 1.65f);
+    assert(approachingWall.x > 24.3f && approachingWall.x < 24.6f);
+    assert(!world.VehiclePositionClear({27.0f, 0.0f, 36.0f}, 1.65f));
 
     SoftwareRenderer renderer(320, 180);
     assert(renderer.LoadTextures("assets/textures"));

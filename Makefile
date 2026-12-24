@@ -42,7 +42,7 @@ LIBS        := -lSDL2 -lSceUserService -lSceVideoOut -lSceAudioOut \
 LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
                -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
-.PHONY: all check-toolchain prepare eboot package validate test-engine diagnostic clean
+.PHONY: all check-toolchain prepare eboot package validate test-engine profile-engine diagnostic clean
 
 all: test-engine validate
 
@@ -72,9 +72,15 @@ check-toolchain:
 test-engine: $(ASSET_STAMP)
 	@mkdir -p "$(BUILD_DIR)"
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/engine_smoke.cpp \
-		src/engine/software_renderer.cpp src/world/city_world.cpp -o "$(BUILD_DIR)/engine-smoke"
+		src/engine/software_renderer.cpp src/world/city_world.cpp src/world/vehicle_system.cpp -o "$(BUILD_DIR)/engine-smoke"
 	"$(BUILD_DIR)/engine-smoke"
 	python3 -m unittest tests/test_gp4_directories.py -v
+
+profile-engine: $(ASSET_STAMP)
+	@mkdir -p "$(BUILD_DIR)"
+	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/perf_benchmark.cpp \
+		src/engine/software_renderer.cpp src/world/city_world.cpp src/world/vehicle_system.cpp -o "$(BUILD_DIR)/perf-benchmark"
+	"$(BUILD_DIR)/perf-benchmark"
 
 HOST_CXX ?= c++
 

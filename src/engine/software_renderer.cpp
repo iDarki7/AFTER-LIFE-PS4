@@ -96,6 +96,12 @@ int SoftwareRenderer::TextureHeight(Material material) const {
     return textures_[static_cast<size_t>(material)].height;
 }
 
+size_t SoftwareRenderer::TextureBytes() const {
+    size_t bytes = 0;
+    for (const Texture& texture : textures_) bytes += texture.pixels.capacity() * sizeof(uint32_t);
+    return bytes;
+}
+
 bool SoftwareRenderer::LoadTextures(const std::string& directory) {
     static const char* names[] = {
         "asphalt.bmp", "paving.bmp", "brick.bmp", "limestone.bmp", "glass.bmp", "metal.bmp",
@@ -122,13 +128,14 @@ uint32_t SoftwareRenderer::Sample(Material material, float u, float v) const {
     return texture.pixels[static_cast<size_t>(y) * texture.width + x];
 }
 
-void SoftwareRenderer::DrawTriangle(const Triangle& triangle, Vec3 right, Vec3 cameraUp, Vec3 forward,
+void SoftwareRenderer::DrawTriangle(const Triangle& triangle, Vec3 cameraPosition,
+                                    Vec3 right, Vec3 cameraUp, Vec3 forward,
                                     float focal, float centerX, float centerY) {
     constexpr float kNear = 0.12f;
     constexpr float kFar = 250.0f;
     CameraVertex input[3];
     for (int i = 0; i < 3; ++i) {
-        const Vec3 relative = triangle.v[i].position;
+        const Vec3 relative = triangle.v[i].position - cameraPosition;
         input[i] = {Dot(relative, right), Dot(relative, cameraUp), Dot(relative, forward),
                     triangle.v[i].uv.x, triangle.v[i].uv.y, triangle.v[i].light};
     }
@@ -182,29 +189,31 @@ void SoftwareRenderer::Rasterize(const ScreenVertex& a, const ScreenVertex& b, c
     const float auq = a.u * aq, buq = b.u * bq, cuq = c.u * cq;
     const float avq = a.v * aq, bvq = b.v * bq, cvq = c.v * cq;
     const float alq = a.light * aq, blq = b.light * bq, clq = c.light * cq;
+    const double waStepX = static_cast<double>(c.y - b.y) / area;
+    const double wbStepX = static_cast<double>(a.y - c.y) / area;
     for (int y = minY; y <= maxY; ++y) {
         const float py = static_cast<float>(y) + 0.5f;
-        for (int x = minX; x <= maxX; ++x) {
-            const float px = static_cast<float>(x) + 0.5f;
-            const float wa = Edge(b.x, b.y, c.x, c.y, px, py) / area;
-            const float wb = Edge(c.x, c.y, a.x, a.y, px, py) / area;
-            const float wc = 1.0f - wa - wb;
-            if (wa < -0.0001f || wb < -0.0001f || wc < -0.0001f) continue;
-            const float q = wa * aq + wb * bq + wc * cq;
+        double wa = Edge(b.x, b.y, c.x, c.y, static_cast<float>(minX) + 0.5f, py) / area;
+        double wb = Edge(c.x, c.y, a.x, a.y, static_cast<float>(minX) + 0.5f, py) / area;
+        size_t index = static_cast<size_t>(y) * width_ + minX;
+        for (int x = minX; x <= maxX; ++x, ++index, wa += waStepX, wb += wbStepX) {
+            const float waFloat = static_cast<float>(wa);
+            const float wbFloat = static_cast<float>(wb);
+            const float wc = 1.0f - waFloat - wbFloat;
+            if (waFloat < -0.0001f || wbFloat < -0.0001f || wc < -0.0001f) continue;
+            const float q = waFloat * aq + wbFloat * bq + wc * cq;
             if (q <= 0.0f) continue;
-            const float z = 1.0f / q;
-            const size_t index = static_cast<size_t>(y) * width_ + x;
+            const float inverseQ = 1.0f / q;
+            const float z = inverseQ;
             if (z >= depth_[index]) continue;
-            const float u = (wa * auq + wb * buq + wc * cuq) / q;
-            const float v = (wa * avq + wb * bvq + wc * cvq) / q;
-            const float light = Clamp((wa * alq + wb * blq + wc * clq) / q, 0.25f, 1.28f);
-            uint32_t texel = Sample(material, u, v);
+            const float u = (waFloat * auq + wbFloat * buq + wc * cuq) / q;
+            const float v = (waFloat * avq + wbFloat * bvq + wc * cvq) / q;
+            const float light = Clamp((waFloat * alq + wbFloat * blq + wc * clq) / q, 0.25f, 1.28f);
+            const uint32_t texel = Sample(material, u, v);
             const float fog = Clamp((z - 40.0f) / 65.0f, 0.0f, 0.58f);
-            const float shade = light;
-            const uint8_t fogR = 116, fogG = 139, fogB = 152;
-            const uint8_t r = static_cast<uint8_t>(ScaleChannel(Channel(texel, 16), shade) * (1.0f - fog) + fogR * fog);
-            const uint8_t g = static_cast<uint8_t>(ScaleChannel(Channel(texel, 8), shade) * (1.0f - fog) + fogG * fog);
-            const uint8_t blue = static_cast<uint8_t>(ScaleChannel(Channel(texel, 0), shade) * (1.0f - fog) + fogB * fog);
+            const uint8_t r = static_cast<uint8_t>(ScaleChannel(Channel(texel, 16), light) * (1.0f - fog) + 116 * fog);
+            const uint8_t g = static_cast<uint8_t>(ScaleChannel(Channel(texel, 8), light) * (1.0f - fog) + 139 * fog);
+            const uint8_t blue = static_cast<uint8_t>(ScaleChannel(Channel(texel, 0), light) * (1.0f - fog) + 152 * fog);
             color_[index] = Pack(r, g, blue);
             depth_[index] = z;
         }
@@ -225,19 +234,12 @@ void SoftwareRenderer::Render(const std::vector<const Mesh*>& meshes, const Came
 
     for (const Mesh* mesh : meshes) {
         if (!mesh) continue;
-        if (mesh->radius > 0.0f && DistanceSquared(mesh->center, camera.position) >
-                                       (250.0f + mesh->radius) * (250.0f + mesh->radius)) continue;
+        if (!MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
         for (const Triangle& source : mesh->triangles) {
             if (!mesh->twoSided) {
-                const Vec3 edgeA = source.v[1].position - source.v[0].position;
-                const Vec3 edgeB = source.v[2].position - source.v[0].position;
-                const Vec3 normal = Cross(edgeA, edgeB);
-                const Vec3 center = (source.v[0].position + source.v[1].position + source.v[2].position) / 3.0f;
-                if (Dot(normal, camera.position - center) <= 0.0f) continue;
+                if (Dot(source.normal, camera.position - source.center) <= 0.0f) continue;
             }
-            Triangle cameraTriangle = source;
-            for (Vertex& vertex : cameraTriangle.v) vertex.position = vertex.position - camera.position;
-            DrawTriangle(cameraTriangle, right, cameraUp, forward, focal, centerX, centerY);
+            DrawTriangle(source, camera.position, right, cameraUp, forward, focal, centerX, centerY);
         }
     }
 }

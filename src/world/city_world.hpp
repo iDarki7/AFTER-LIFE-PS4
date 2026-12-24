@@ -2,6 +2,7 @@
 
 #include "../engine/software_renderer.hpp"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,10 @@ public:
     std::vector<const Mesh*> VisibleMeshes(Vec3 cameraPosition, Vec3 forward) const;
     Mesh BuildPlayerMesh(const Player& player) const;
     bool MovePlayer(Player& player, Vec3 displacement) const;
+    bool MoveVehicle(Vec3& position, Vec3 displacement, float radius) const;
+    bool VehiclePositionClear(Vec3 position, float radius) const;
+    size_t StaticTriangleCount() const;
+    size_t GeometryStorageBytes() const;
     const Interactable* NearestInteractable(Vec3 position) const;
     bool Activate(const Interactable* interactable, Player& player);
     bool IsInside() const { return inside_; }

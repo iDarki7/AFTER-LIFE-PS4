@@ -7,20 +7,20 @@ A native PS4 homebrew life-simulation project targeting PS4 Slim / firmware 12.0
 - A perspective 3D third-person scene with a depth buffer, perspective-correct textured triangles, baked directional shading, distance fog, and a following camera.
 - A connected 3-by-3 city-block layout with varied three-to-six-storey façades, window frames and glass, balconies, roof plant, street markings, sidewalks, trees, lamps, benches, and a bus shelter.
 - An animated proportioned 3D player model, controller movement/look, walk/run speeds, collision against buildings and selected street props, and an apartment test interior with a return interaction.
+- A low-poly 3D sedan and motorcycle parked on the avenue. Approach and press Square to enter; steer with the left stick, accelerate with R2 (or forward on the stick), brake with L2/Space, and press Square to exit when a clear side is available. Both vehicles have rolling wheel geometry, follow cameras, forward/reverse speed, and collision against city AABBs and each other.
 - Fourteen original seamless 256-by-256 BMP material textures. `scripts/generate_assets.py` regenerates them without external imaging packages.
 - A modular split between `src/engine/` (math and software rasterizer), `src/world/` (district, chunk visibility, collisions and interactions), and `src/main.cpp` (SDL2 presentation, input and game loop).
 
-The city is procedurally authored geometry and original generated materials, not purchased or downloaded art. The player is an original low-detail development model, not a final realistic character asset. Traffic, pedestrians/NPC routines, driving, property/economy systems, saving, full indoor exploration, and production-quality animation are not implemented yet.
+The city is procedurally authored geometry and original generated materials, not purchased or downloaded art. The player and vehicles are original low-detail development models, not final production art. Traffic, pedestrians/NPC routines, vehicle damage, property/economy systems, saving, full indoor exploration, and production-quality animation are not implemented yet.
 
 ## Controls
 
-- **Left stick:** move relative to the camera.
-- **Right stick:** orbit camera.
-- **R2:** run.
-- **Square:** interact at a highlighted door or the bus-stop notice.
+- **On foot — left stick:** move relative to the camera; **R2:** run; **right stick:** orbit camera.
+- **Near a parked vehicle — Square:** enter. **In a vehicle — left stick:** steer and accelerate/reverse; **R2:** accelerate; **L2:** brake; **right stick:** orbit the smooth follow camera; **Square:** exit on a clear side.
+- **Square:** contextual interaction at a door, bus-stop notice, or parked vehicle.
 - **Options button (SDL-PS4 button 9):** open/close the pause menu. It no longer exits the process.
 - **D-pad up/down + Cross:** navigate/resume/restart the district; Circle resumes.
-- **WASD / arrows, Shift, E, P, Enter, Backspace, Escape:** keyboard fallback for development builds. Escape is the only normal app-exit path.
+- **WASD / arrows, Shift, E, Space, P, Enter, Backspace, Escape:** keyboard fallback for development builds. Space brakes while driving; Escape is the only normal app-exit path.
 
 The controller axis/button indices used by gameplay remain provisional until checked with the standalone diagnostic FPKG on the PS4. The diagnostic build now lists every SDL-reported axis as a raw signed value and every SDL-reported button as released/pressed, alongside the counts SDL reports; the display does not assign control names to those indices. It also shows ScePad stick/trigger values when the native read succeeds. For the pinned OpenOrbis SDL-PS4 v1.0 backend, inspection of `PS4_JoystickGetDeviceInstanceID` shows that `SDL_JoystickInstanceID()` is populated with `scePadGetHandle(...)`; the diagnostic guards against non-positive handles and reports the native read result. This verifies the handle path for that pinned backend, not the controller mapping or successful hardware reads on this build.
 
@@ -34,7 +34,7 @@ This is an initial integrated GPU backend, not a finished performance pass: the 
 
 The user's earlier physical test on PS4 Slim / FW 12.02 / GoldHEN reported about 5 FPS, poor image quality, and CE-34878-0 after pressing the controller's “START”/menu button. No PS4 crash dump or backtrace was supplied. The current source routes OPTIONS to a rising-edge pause action rather than immediate exit; this removes that direct teardown path but does not prove the exact earlier crash cause or validate the new build.
 
-The original SoftwareRenderer remains the CPU reference: it transforms/clips triangles and performs per-covered-pixel depth, texture, fog, and shading work at 640x360 before SDL scales the frame. A prior host-only measurement was about 29 ms/frame for that renderer and is not a PS4 result. Existing timing logs report update, renderer submission, and presentation stages; GPU timings still need on-device interpretation because GL submission can be asynchronous.
+The SoftwareRenderer remains the rollback path. Its rasterizer steps barycentric edge weights across scanlines rather than recomputing three edges per candidate pixel, reuses reciprocal depth for perspective interpolation, stores each triangle's face normal/center when geometry is built, and culls whole meshes against the camera frustum. The reproducible `make profile-engine` benchmark runs 300 measured frames after 60 warm-up frames for walk, run, camera turn, parked-vehicle on/off, car driving/steering, and motorcycle driving. In one paired desktop run at 640x360, the old and optimized software rasterizers measured 26.62 vs 19.32 ms/frame walking and 26.26 vs 18.44 ms/frame driving with the same current world/models. The comparison images differed at 241/230,400 and 310/230,400 pixels respectively, with maximum per-channel deltas of 23 and 19. A separate matched host comparison with the two parked vehicles visible added about 1.1 ms/frame (17.67 to 18.77 ms); their geometry is kept low-poly and one-sided, but this cost still needs measurement on PS4. All these are host-only results, not a PS4 Slim FPS claim. The runtime log separates full frame, update, scene construction, CPU render/GL submission, UI drawing, and present/swap. It also prints estimates for world mesh, vehicle mesh, texture, framebuffer, and GPU texture bytes; those are allocated asset sizes, not total process RSS or GPU heap use. Piglet submission is asynchronous, so CPU stage timings do not independently measure GPU execution time; the observed real FPS and swap wait must be read on the console.
 
 GPU API constraints:
 
@@ -42,7 +42,7 @@ GPU API constraints:
 - The official Piglet sample demonstrates precompiled PSSL shader binaries from `libScePrecompiledShaders`, not a portable source-shader compiler. This project does not apply firmware patches, hard-coded offsets, or a second game's identity.
 - The SDL-PS4 accelerated renderer is not used as the GPU backend. The existing CPU renderer remains available for rollback while EGL/shaders and image correctness are checked on PS4 Slim / FW 12.02.
 
-Next renderer work should be driven by the console result: confirm Piglet context and shader compile, verify depth/material orientation against the software reference, collect frame timings, then optimize static geometry uploads and only afterward decide if a broader rendering migration is warranted.
+Next renderer work should be driven by the console result: confirm the HUD says GPU (not CPU fallback), collect the split timing log during the listed scenarios, then tune the dominant on-device stage. A PS4 Slim run is still required to determine whether the prior 4–6 FPS was the fallback renderer, CPU-side GPU batch generation, a blocking present/swap, or GPU execution; source/host timings cannot settle that.
 
 ## Build and validation
 
@@ -63,7 +63,7 @@ make validate
 - **Previous baseline:** the user reports commit `1c3d6c55ea8f3a82b5c83fe758443f8b998471f3` installed and launched on a physical PS4 Slim, firmware 12.02, GoldHEN. That confirms the old test application and its FPKG/runtime-module packaging.
 - **This 3D slice:** host smoke tests pass. A fresh host benchmark measured about 29 ms for the software render stage alone at 640x360; not a console result.
 - **Physical test (user-reported):** PS4 Slim, FW 12.02, GoldHEN, 500GB HDD; about 5 FPS and CE-34878-0 after pressing the controller menu/“START” button. No crash dump/backtrace was available for exact fault attribution. The revised pause handling and stage telemetry are not yet tested on hardware.
-- **Automated FPKG build:** the prior city-slice Actions run completed native compilation, FPKG validation/extraction, and artifact upload. Rebuild the current pause-menu/diagnostic changes before installation.
+- **Vehicle/performance stage:** host gameplay and renderer tests pass; the current branch still requires a fresh PS4 compile/package run and physical test. No current PS4 Slim FPS, memory, controller-trigger mapping, or stability result is available yet.
 - **Memory use:** not measured on-console. The upcoming retest should record cold launch, idle-in-world, and movement metrics as well as the logged stage timings.
 
 The user-reported crash path is removed from controller menu input, but that does not establish the exact CE-34878-0 fault or guarantee stability. Do not update the PS4 firmware. Do not treat CI or desktop timings as proof of console performance.

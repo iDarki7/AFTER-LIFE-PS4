@@ -359,15 +359,11 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
     constexpr size_t stride = sizeof(GpuVertex);
     for (std::vector<GpuVertex>& batch : batches_) batch.clear();
     for (const Mesh* mesh : meshes) {
-        if (!mesh) continue;
+        if (!mesh || !MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
         for (const Triangle& triangle : mesh->triangles) {
             ++submitted_;
             if (!mesh->twoSided) {
-                const Vec3 edgeA = triangle.v[1].position - triangle.v[0].position;
-                const Vec3 edgeB = triangle.v[2].position - triangle.v[0].position;
-                const Vec3 normal = Cross(edgeA, edgeB);
-                const Vec3 center = (triangle.v[0].position + triangle.v[1].position + triangle.v[2].position) / 3.0f;
-                if (Dot(normal, camera.position - center) <= 0.0f) continue;
+                if (Dot(triangle.normal, camera.position - triangle.center) <= 0.0f) continue;
             }
             const size_t material = static_cast<size_t>(triangle.material);
             if (material >= kMaterialCount) continue;
