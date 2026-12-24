@@ -1,4 +1,5 @@
 #include "engine/input_state.hpp"
+#include "engine/piglet_renderer.hpp"
 #include "engine/software_renderer.hpp"
 #include "world/city_world.hpp"
 
@@ -329,41 +330,57 @@ void DrawPauseMenu(afterlife::SoftwareRenderer& renderer, int selection) {
 }  // namespace
 
 int main(int, char**) {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
-        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+    if (SDL_Init(SDL_INIT_JOYSTICK) != 0) {
+        std::fprintf(stderr, "SDL joystick init failed: %s\n", SDL_GetError());
         return 1;
     }
     SDL_JoystickEventState(SDL_ENABLE);
     SDL_Joystick* controller = SDL_NumJoysticks() > 0 ? SDL_JoystickOpen(0) : nullptr;
 
-    SDL_Window* window = SDL_CreateWindow("AFTER LIFE: CITY OF SHADOWS",
-        SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, kOutputWidth, kOutputHeight, 0);
-    if (!window) {
-        std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
-        if (controller) SDL_JoystickClose(controller);
-        SDL_Quit();
-        return 2;
-    }
-    SDL_Surface* display = SDL_GetWindowSurface(window);
-    SDL_Surface* frame = SDL_CreateRGBSurfaceWithFormat(0, kRenderWidth, kRenderHeight, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (!display || !frame) {
-        std::fprintf(stderr, "SDL surface creation failed: %s\n", SDL_GetError());
-        if (frame) SDL_FreeSurface(frame);
-        SDL_DestroyWindow(window);
-        if (controller) SDL_JoystickClose(controller);
-        SDL_Quit();
-        return 3;
-    }
-
     afterlife::SoftwareRenderer renderer(kRenderWidth, kRenderHeight);
     const bool loaded = renderer.LoadTextures("/app0/assets/textures") || renderer.LoadTextures("assets/textures");
     if (!loaded) {
         std::fprintf(stderr, "Could not load city materials from /app0/assets/textures.\n");
-        SDL_FreeSurface(frame);
-        SDL_DestroyWindow(window);
         if (controller) SDL_JoystickClose(controller);
         SDL_Quit();
         return 4;
+    }
+
+    afterlife::PigletRenderer gpuRenderer;
+    bool useGpuRenderer = gpuRenderer.Initialize(kOutputWidth, kOutputHeight, renderer);
+    SDL_Window* window = nullptr;
+    SDL_Surface* display = nullptr;
+    SDL_Surface* frame = nullptr;
+    auto createSoftwareDisplay = [&]() -> bool {
+        if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0 && SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+            std::fprintf(stderr, "SDL video init failed: %s\n", SDL_GetError());
+            return false;
+        }
+        window = SDL_CreateWindow("AFTER LIFE: CITY OF SHADOWS",
+            SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, kOutputWidth, kOutputHeight, 0);
+        if (!window) {
+            std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+            return false;
+        }
+        display = SDL_GetWindowSurface(window);
+        frame = SDL_CreateRGBSurfaceWithFormat(0, kRenderWidth, kRenderHeight, 32, SDL_PIXELFORMAT_ARGB8888);
+        if (!display || !frame) {
+            std::fprintf(stderr, "SDL software surface creation failed: %s\n", SDL_GetError());
+            return false;
+        }
+        return true;
+    };
+    if (!useGpuRenderer) {
+        std::fprintf(stderr, "Using software renderer fallback: %s\n", gpuRenderer.FailureReason());
+        if (!createSoftwareDisplay()) {
+            if (frame) SDL_FreeSurface(frame);
+            if (window) SDL_DestroyWindow(window);
+            if (controller) SDL_JoystickClose(controller);
+            SDL_Quit();
+            return 3;
+        }
+    } else {
+        std::fprintf(stderr, "Piglet GPU renderer initialized for AFTER LIFE.\n");
     }
 
     afterlife::CityWorld world;
@@ -472,28 +489,54 @@ int main(int, char**) {
         }
         updateMilliseconds += SDL_GetTicks() - updateStarted;
 
-        const Uint32 renderStarted = SDL_GetTicks();
-        renderer.Render(meshes, camera);
-        renderMilliseconds += SDL_GetTicks() - renderStarted;
-        lastSubmitted = renderer.TrianglesSubmitted();
-        lastRasterized = renderer.TrianglesRasterized();
+        if (useGpuRenderer)
+            std::fill(renderer.MutablePixels().begin(), renderer.MutablePixels().end(), 0x00000000u);
 
-        if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps);
-        else DrawHud(renderer, player, world, nearby, "", shownFps);
+        const Uint32 renderStarted = SDL_GetTicks();
+        if (useGpuRenderer && !gpuRenderer.RenderScene(meshes, camera)) {
+            std::fprintf(stderr, "Piglet scene rendering failed; switching to software fallback.\n");
+            gpuRenderer.Shutdown();
+            useGpuRenderer = false;
+            if (!createSoftwareDisplay()) break;
+        }
+        if (!useGpuRenderer) renderer.Render(meshes, camera);
+        renderMilliseconds += SDL_GetTicks() - renderStarted;
+        lastSubmitted = useGpuRenderer ? gpuRenderer.TrianglesSubmitted() : renderer.TrianglesSubmitted();
+        lastRasterized = useGpuRenderer ? gpuRenderer.TrianglesDrawn() : renderer.TrianglesRasterized();
+
+        auto drawUi = [&]() {
+            if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps);
+            else DrawHud(renderer, player, world, nearby, "", shownFps);
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
-        DrawControllerDiagnostics(renderer, controller, input, cameraYaw,
-                                  diagnosticWorldDirectionX, diagnosticWorldDirectionZ);
+            DrawControllerDiagnostics(renderer, controller, input, cameraYaw,
+                                      diagnosticWorldDirectionX, diagnosticWorldDirectionZ);
 #endif
-        if (paused) DrawPauseMenu(renderer, pauseSelection);
+            if (paused) DrawPauseMenu(renderer, pauseSelection);
+        };
+        drawUi();
 
         const Uint32 presentStarted = SDL_GetTicks();
-        if (SDL_MUSTLOCK(frame)) SDL_LockSurface(frame);
-        std::memcpy(frame->pixels, renderer.Pixels().data(), renderer.Pixels().size() * sizeof(uint32_t));
-        if (SDL_MUSTLOCK(frame)) SDL_UnlockSurface(frame);
-        display = SDL_GetWindowSurface(window);
-        if (display) {
-            SDL_BlitScaled(frame, nullptr, display, nullptr);
-            SDL_UpdateWindowSurface(window);
+        if (useGpuRenderer) {
+            if (!gpuRenderer.PresentOverlay(renderer.Pixels(), kRenderWidth, kRenderHeight)) {
+                std::fprintf(stderr, "Piglet presentation failed; switching to software fallback.\n");
+                gpuRenderer.Shutdown();
+                useGpuRenderer = false;
+                if (!createSoftwareDisplay()) break;
+                renderer.Render(meshes, camera);
+                lastSubmitted = renderer.TrianglesSubmitted();
+                lastRasterized = renderer.TrianglesRasterized();
+                drawUi();
+            }
+        }
+        if (!useGpuRenderer) {
+            if (SDL_MUSTLOCK(frame)) SDL_LockSurface(frame);
+            std::memcpy(frame->pixels, renderer.Pixels().data(), renderer.Pixels().size() * sizeof(uint32_t));
+            if (SDL_MUSTLOCK(frame)) SDL_UnlockSurface(frame);
+            display = SDL_GetWindowSurface(window);
+            if (display) {
+                SDL_BlitScaled(frame, nullptr, display, nullptr);
+                SDL_UpdateWindowSurface(window);
+            }
         }
         presentMilliseconds += SDL_GetTicks() - presentStarted;
 
@@ -525,8 +568,9 @@ int main(int, char**) {
         if (frameElapsed < 33) SDL_Delay(33 - frameElapsed);
     }
 
-    SDL_FreeSurface(frame);
-    SDL_DestroyWindow(window);
+    gpuRenderer.Shutdown();
+    if (frame) SDL_FreeSurface(frame);
+    if (window) SDL_DestroyWindow(window);
     if (controller) SDL_JoystickClose(controller);
     SDL_Quit();
     return 0;

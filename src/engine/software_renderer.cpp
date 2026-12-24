@@ -83,6 +83,19 @@ bool SoftwareRenderer::LoadBmp(Texture& texture, const std::string& path) {
     return true;
 }
 
+const uint32_t* SoftwareRenderer::TexturePixels(Material material) const {
+    const Texture& texture = textures_[static_cast<size_t>(material)];
+    return texture.pixels.empty() ? nullptr : texture.pixels.data();
+}
+
+int SoftwareRenderer::TextureWidth(Material material) const {
+    return textures_[static_cast<size_t>(material)].width;
+}
+
+int SoftwareRenderer::TextureHeight(Material material) const {
+    return textures_[static_cast<size_t>(material)].height;
+}
+
 bool SoftwareRenderer::LoadTextures(const std::string& directory) {
     static const char* names[] = {
         "asphalt.bmp", "paving.bmp", "brick.bmp", "limestone.bmp", "glass.bmp", "metal.bmp",

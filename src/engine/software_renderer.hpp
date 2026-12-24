@@ -64,6 +64,9 @@ public:
     std::vector<uint32_t>& MutablePixels() { return color_; }
     uint64_t TrianglesSubmitted() const { return submitted_; }
     uint64_t TrianglesRasterized() const { return rasterized_; }
+    const uint32_t* TexturePixels(Material material) const;
+    int TextureWidth(Material material) const;
+    int TextureHeight(Material material) const;
 
 private:
     struct Texture {
