@@ -9,6 +9,15 @@
 int main() {
     using namespace afterlife;
 
+    KeyboardState keyboard;
+    keyboard.up = keyboard.down = keyboard.left = keyboard.right = true;
+    keyboard.run = keyboard.interact = keyboard.pause = true;
+    keyboard.confirm = keyboard.cancel = true;
+    keyboard.Clear();
+    assert(!keyboard.up && !keyboard.down && !keyboard.left && !keyboard.right);
+    assert(!keyboard.run && !keyboard.interact && !keyboard.pause);
+    assert(!keyboard.confirm && !keyboard.cancel);
+
     ButtonEdge menuAction;
     assert(!menuAction.Pressed(false));
     assert(menuAction.Pressed(true));

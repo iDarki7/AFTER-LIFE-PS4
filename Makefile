@@ -1,7 +1,9 @@
-TITLE       := AFTER LIFE: CITY OF SHADOWS
-VERSION     := 0.1.0
-TITLE_ID    := AFLS00001
-CONTENT_ID  := IV0000-AFLS00001_00-CITYOFSHADOWS000
+TITLE       ?= AFTER LIFE: CITY OF SHADOWS
+VERSION     ?= 0.1.0
+TITLE_ID    ?= AFLS00001
+CONTENT_ID  ?= IV0000-AFLS00001_00-CITYOFSHADOWS000
+BUILD_DIR   ?= build
+DIAGNOSTIC  ?= 0
 
 OO_PS4_TOOLCHAIN ?=
 TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
@@ -11,11 +13,11 @@ LD          := ld.lld-18
 PKGTOOL     := $(TOOLCHAIN)/bin/linux/PkgTool.Core
 CREATE_FSELF:= $(TOOLCHAIN)/bin/linux/create-fself
 CREATE_GP4  := $(TOOLCHAIN)/bin/linux/create-gp4
-PKG_DIR     := build/package
+PKG_DIR     ?= $(BUILD_DIR)/package
 CPP_SOURCES := $(shell find src -name '*.cpp' -print | sort)
-CPP_OBJECTS := $(patsubst src/%.cpp,build/%.o,$(CPP_SOURCES))
+CPP_OBJECTS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CPP_SOURCES))
 CPP_HEADERS := $(shell find src -name '*.hpp' -print | sort)
-ELF         := build/main.elf
+ELF         := $(BUILD_DIR)/main.elf
 EBOOT       := $(PKG_DIR)/eboot.bin
 ICON        := $(PKG_DIR)/sce_sys/icon0.png
 SFO         := $(PKG_DIR)/sce_sys/param.sfo
@@ -26,7 +28,7 @@ PKG_MODULES := $(addprefix $(PKG_DIR)/sce_module/,$(SCE_MODULE_NAMES))
 ASSET_NAMES := asphalt paving brick limestone glass metal wood shirt trousers shoes skin foliage roadpaint sign
 ASSET_FILES := $(addprefix assets/textures/,$(addsuffix .bmp,$(ASSET_NAMES)))
 PKG_ASSETS  := $(addprefix $(PKG_DIR)/,$(ASSET_FILES))
-ASSET_STAMP := build/assets/.generated
+ASSET_STAMP := $(BUILD_DIR)/assets/.generated
 GP4_FILES   := eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(addprefix sce_module/,$(SCE_MODULE_NAMES)) $(ASSET_FILES)
 GP4         := $(PKG_DIR)/Project.gp4
 PKG         := $(PKG_DIR)/$(CONTENT_ID).pkg
@@ -34,15 +36,22 @@ PKG         := $(PKG_DIR)/$(CONTENT_ID).pkg
 TARGET_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
                 -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include \
                 -isystem $(TOOLCHAIN)/include/c++/v1 -I$(TOOLCHAIN)/include
-CXXFLAGS    := $(TARGET_FLAGS) -D_POSIX_C_SOURCE=200809L -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti
+CXXFLAGS    := $(TARGET_FLAGS) -D_POSIX_C_SOURCE=200809L -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti $(if $(filter 1,$(DIAGNOSTIC)),-DAFTERLIFE_CONTROLLER_DIAGNOSTICS,)
 LIBS        := -lSDL2 -lSceUserService -lSceVideoOut -lSceAudioOut \
                -lScePad -lSceSysmodule -lkernel -lc++ -lc
 LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
                -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
-.PHONY: all check-toolchain prepare eboot package validate test-engine clean
+.PHONY: all check-toolchain prepare eboot package validate test-engine diagnostic clean
 
 all: test-engine validate
+
+diagnostic:
+	@test -n "$(TOOLCHAIN)" || { echo 'ERROR: set OO_PS4_TOOLCHAIN before building the controller diagnostic FPKG' >&2; exit 1; }
+	$(MAKE) DIAGNOSTIC=1 BUILD_DIR=build/controller-diagnostic \
+		PKG_DIR=build/controller-diagnostic/package \
+		TITLE='AFTER LIFE CONTROLLER DIAGNOSTIC' TITLE_ID=AFLS00002 \
+		CONTENT_ID=IV0000-AFLS00002_00-DS4DIAGNOSTIC000 validate
 
 check-toolchain:
 	@test -n "$(TOOLCHAIN)" || { echo 'ERROR: OO_PS4_TOOLCHAIN is not set' >&2; exit 1; }
@@ -61,10 +70,10 @@ check-toolchain:
 	@echo "OpenOrbis root: $(TOOLCHAIN)"
 
 test-engine: $(ASSET_STAMP)
-	@mkdir -p build
+	@mkdir -p "$(BUILD_DIR)"
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Isrc tests/engine_smoke.cpp \
-		src/engine/software_renderer.cpp src/world/city_world.cpp -o build/engine-smoke
-	build/engine-smoke
+		src/engine/software_renderer.cpp src/world/city_world.cpp -o "$(BUILD_DIR)/engine-smoke"
+	"$(BUILD_DIR)/engine-smoke"
 	python3 -m unittest tests/test_gp4_directories.py -v
 
 HOST_CXX ?= c++
@@ -110,7 +119,7 @@ $(PKG_DIR)/assets/textures/%.bmp: assets/textures/%.bmp $(ASSET_STAMP)
 	cp "$<" "$@"
 	test -s "$@"
 
-$(CPP_OBJECTS): build/%.o: src/%.cpp $(CPP_HEADERS) | check-toolchain
+$(CPP_OBJECTS): $(BUILD_DIR)/%.o: src/%.cpp $(CPP_HEADERS) | check-toolchain
 	@mkdir -p "$(@D)"
 	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
 

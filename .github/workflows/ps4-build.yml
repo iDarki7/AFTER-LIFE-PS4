@@ -156,3 +156,29 @@ jobs:
             build/package/PKG-ENTRIES.txt
           if-no-files-found: error
           retention-days: 30
+
+      - name: Build and validate separate controller diagnostic FPKG
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/controller-diagnostic-build.log"
+          make diagnostic 2>&1 | tee "$log"
+          pkg='build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg'
+          sfo='build/controller-diagnostic/package/pkg-inspect/uroot/sce_sys/param.sfo'
+          test -s "$pkg"
+          test -s "$sfo"
+          grep -aFq 'AFLS00002' "$sfo" || { echo 'Diagnostic SFO lacks unique AFLS00002 title ID' >&2; exit 1; }
+          ! grep -aFq 'AFLS00001' "$sfo" || { echo 'Diagnostic SFO unexpectedly contains the game title ID' >&2; exit 1; }
+          sha256sum "$pkg" | tee build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
+
+      - name: Upload controller diagnostic FPKG
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AFTER-LIFE-DS4-CONTROLLER-DIAGNOSTIC-${{ github.sha }}
+          path: |
+            build/controller-diagnostic/package/IV0000-AFLS00002_00-DS4DIAGNOSTIC000.pkg
+            build/controller-diagnostic/package/DIAGNOSTIC-SHA256SUMS
+            build/controller-diagnostic/package/Project.gp4
+            build/controller-diagnostic/package/PKG-ENTRIES.txt
+          if-no-files-found: error
+          retention-days: 30

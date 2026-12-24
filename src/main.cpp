@@ -4,6 +4,10 @@
 
 #include <SDL2/SDL.h>
 
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+#include <orbis/Pad.h>
+#endif
+
 #include <algorithm>
 #include <math.h>
 #include <cstdio>
@@ -21,6 +25,13 @@ constexpr int kRunButton = 19;      // DualShock 4 R2 in OpenOrbis SDL's PS4 map
 constexpr int kInteractButton = 2; // Square: contextual interaction.
 constexpr int kMenuButton = 9;      // OPTIONS in the OpenOrbis SDL-PS4 map.
 
+constexpr uint32_t kUiPanel = 0xff121314u;
+constexpr uint32_t kUiCard = 0xff181818u;
+constexpr uint32_t kUiAccent = 0xff0070d1u;
+constexpr uint32_t kUiPrimaryText = 0xffffffffu;
+constexpr uint32_t kUiSecondaryText = 0xffccccccu;
+constexpr uint32_t kUiWarmIdentity = 0xffe5d2b4u;
+
 struct FrameInput {
     float moveX = 0.0f;
     float moveY = 0.0f;
@@ -34,6 +45,12 @@ struct FrameInput {
     bool menuUpPressed = false;
     bool menuDownPressed = false;
     bool quit = false;
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+    int joystickAxes = 0;
+    Sint16 rawAxes[6]{};
+    OrbisPadData padData{};
+    int padReadResult = -1;
+#endif
 };
 
 void Rect(std::vector<uint32_t>& pixels, int width, int height,
@@ -89,6 +106,13 @@ void Text(std::vector<uint32_t>& pixels, int width, int height, int x, int y,
     }
 }
 
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+Sint16 RawAxis(SDL_Joystick* joystick, int axis) {
+    if (!joystick || axis < 0 || axis >= SDL_JoystickNumAxes(joystick)) return 0;
+    return SDL_JoystickGetAxis(joystick, axis);
+}
+#endif
+
 float Axis(SDL_Joystick* joystick, int axis) {
     if (!joystick || axis >= SDL_JoystickNumAxes(joystick)) return 0.0f;
     float value = static_cast<float>(SDL_JoystickGetAxis(joystick, axis)) / 32767.0f;
@@ -105,49 +129,57 @@ bool Button(SDL_Joystick* joystick, int button) {
 FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
     FrameInput input;
     SDL_Event event;
-    static bool up = false, down = false, left = false, right = false;
-    static bool keyRun = false, keyInteract = false, keyPause = false;
-    static bool keyConfirm = false, keyCancel = false;
+    static afterlife::KeyboardState keys;
     static afterlife::ButtonEdge pauseEdge, confirmEdge, cancelEdge, menuUpEdge, menuDownEdge;
     while (SDL_PollEvent(&event) != 0) {
         if (event.type == SDL_QUIT) input.quit = true;
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+            keys.Clear();
         if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
             const bool pressed = event.type == SDL_KEYDOWN;
             switch (event.key.keysym.sym) {
                 case SDLK_ESCAPE: input.quit = pressed; break;
-                case SDLK_w: case SDLK_UP: up = pressed; break;
-                case SDLK_s: case SDLK_DOWN: down = pressed; break;
-                case SDLK_a: case SDLK_LEFT: left = pressed; break;
-                case SDLK_d: case SDLK_RIGHT: right = pressed; break;
-                case SDLK_LSHIFT: case SDLK_RSHIFT: keyRun = pressed; break;
-                case SDLK_e: keyInteract = pressed; break;
-                case SDLK_p: keyPause = pressed; break;
-                case SDLK_RETURN: case SDLK_SPACE: keyConfirm = pressed; break;
-                case SDLK_BACKSPACE: keyCancel = pressed; break;
+                case SDLK_w: case SDLK_UP: keys.up = pressed; break;
+                case SDLK_s: case SDLK_DOWN: keys.down = pressed; break;
+                case SDLK_a: case SDLK_LEFT: keys.left = pressed; break;
+                case SDLK_d: case SDLK_RIGHT: keys.right = pressed; break;
+                case SDLK_LSHIFT: case SDLK_RSHIFT: keys.run = pressed; break;
+                case SDLK_e: keys.interact = pressed; break;
+                case SDLK_p: keys.pause = pressed; break;
+                case SDLK_RETURN: case SDLK_SPACE: keys.confirm = pressed; break;
+                case SDLK_BACKSPACE: keys.cancel = pressed; break;
                 default: break;
             }
         }
     }
     SDL_JoystickUpdate();
-    input.moveX = Axis(joystick, 0) + (right ? 1.0f : 0.0f) - (left ? 1.0f : 0.0f);
-    input.moveY = -Axis(joystick, 1) + (up ? 1.0f : 0.0f) - (down ? 1.0f : 0.0f);
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+    input.joystickAxes = joystick ? SDL_JoystickNumAxes(joystick) : 0;
+    for (int axis = 0; axis < 6; ++axis) input.rawAxes[axis] = RawAxis(joystick, axis);
+    if (joystick) {
+        const SDL_JoystickID instance = SDL_JoystickInstanceID(joystick);
+        input.padReadResult = scePadReadState(static_cast<int32_t>(instance), &input.padData);
+    }
+#endif
+    input.moveX = Axis(joystick, 0) + (keys.right ? 1.0f : 0.0f) - (keys.left ? 1.0f : 0.0f);
+    input.moveY = -Axis(joystick, 1) + (keys.up ? 1.0f : 0.0f) - (keys.down ? 1.0f : 0.0f);
     input.lookX = Axis(joystick, 4);
     input.lookY = Axis(joystick, 5);
 
-    const bool interactNow = Button(joystick, kInteractButton) || keyInteract;
+    const bool interactNow = Button(joystick, kInteractButton) || keys.interact;
     input.interactPressed = interactNow && !previousInteract;
     previousInteract = interactNow;
-    input.run = Button(joystick, kRunButton) || Button(joystick, 12) || keyRun;
+    input.run = Button(joystick, kRunButton) || Button(joystick, 12) || keys.run;
 
     // OpenOrbis SDL-PS4 maps OPTIONS to joystick button 9. It used to be treated
     // as an immediate quit, sending a held button straight into teardown. Use a
     // rising edge for pause/menu instead; only the development keyboard Escape
     // path requests shutdown.
-    const bool pauseNow = Button(joystick, kMenuButton) || keyPause;
-    const bool confirmNow = Button(joystick, 0) || keyConfirm;
-    const bool cancelNow = Button(joystick, 1) || keyCancel;
-    const bool menuUpNow = Button(joystick, 13) || up;
-    const bool menuDownNow = Button(joystick, 14) || down;
+    const bool pauseNow = Button(joystick, kMenuButton) || keys.pause;
+    const bool confirmNow = Button(joystick, 0) || keys.confirm;
+    const bool cancelNow = Button(joystick, 1) || keys.cancel;
+    const bool menuUpNow = Button(joystick, 13) || keys.up;
+    const bool menuDownNow = Button(joystick, 14) || keys.down;
     input.pausePressed = pauseEdge.Pressed(pauseNow);
     input.confirmPressed = confirmEdge.Pressed(confirmNow);
     input.cancelPressed = cancelEdge.Pressed(cancelNow);
@@ -163,45 +195,98 @@ void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& pla
              const afterlife::CityWorld& world, const afterlife::Interactable* nearby,
              const std::string& message, float fps) {
     std::vector<uint32_t>& pixels = renderer.MutablePixels();
-    Rect(pixels, renderer.Width(), renderer.Height(), 10, 10, 332, 56, 0xd9151b22u);
-    Text(pixels, renderer.Width(), renderer.Height(), 18, 17, "AFTER LIFE  CITY OF SHADOWS", 0xffe5d2b4u, 1);
-    Text(pixels, renderer.Width(), renderer.Height(), 18, 32, "LS MOVE  RS LOOK  R2 RUN", 0xffd5dde1u, 1);
-    Text(pixels, renderer.Width(), renderer.Height(), 18, 44, "OPTIONS MENU", 0xffd5dde1u, 1);
+    const int width = renderer.Width();
+    const int height = renderer.Height();
+
+    // Compact pixel-art panels keep the world legible; blue marks focus/status.
+    Rect(pixels, width, height, 10, 10, 332, 56, kUiPanel);
+    Rect(pixels, width, height, 10, 10, 3, 56, kUiAccent);
+    Text(pixels, width, height, 20, 17, "AFTER LIFE  CITY OF SHADOWS", kUiWarmIdentity, 1);
+    Text(pixels, width, height, 20, 32, "LS MOVE  RS LOOK  R2 RUN", kUiPrimaryText, 1);
+    Text(pixels, width, height, 20, 44, "OPTIONS MENU", kUiSecondaryText, 1);
 
     char fpsText[32];
     std::snprintf(fpsText, sizeof(fpsText), "FPS %02d", static_cast<int>(fps + 0.5f));
-    Rect(pixels, renderer.Width(), renderer.Height(), renderer.Width() - 86, 12, 76, 22, 0xc9151b22u);
-    Text(pixels, renderer.Width(), renderer.Height(), renderer.Width() - 78, 19, fpsText, 0xffe5d2b4u, 1);
+    Rect(pixels, width, height, width - 86, 12, 76, 22, kUiPanel);
+    Rect(pixels, width, height, width - 86, 12, 3, 22, kUiAccent);
+    Text(pixels, width, height, width - 78, 19, fpsText, kUiPrimaryText, 1);
 
-    if (nearby) {
-        Rect(pixels, renderer.Width(), renderer.Height(), 10, renderer.Height() - 42, 310, 30, 0xe0151b22u);
-        Text(pixels, renderer.Width(), renderer.Height(), 18, renderer.Height() - 32, nearby->label, 0xffffd38eu, 1);
-    } else if (!message.empty()) {
-        Rect(pixels, renderer.Width(), renderer.Height(), 10, renderer.Height() - 42, 310, 30, 0xe0151b22u);
-        Text(pixels, renderer.Width(), renderer.Height(), 18, renderer.Height() - 32, message, 0xffffd38eu, 1);
+    const std::string& prompt = nearby ? nearby->label : message;
+    if (!prompt.empty()) {
+        Rect(pixels, width, height, 10, height - 42, 310, 30, kUiPanel);
+        Rect(pixels, width, height, 10, height - 42, 3, 30, kUiAccent);
+        Text(pixels, width, height, 20, height - 32, prompt, kUiPrimaryText, 1);
     }
-    Text(pixels, renderer.Width(), renderer.Height(), 10, renderer.Height() - 10, world.SceneName(), 0xffe0e5e6u, 1);
+    Text(pixels, width, height, 10, height - 10, world.SceneName(), kUiSecondaryText, 1);
     (void)player;
 }
+
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+void DrawControllerDiagnostics(afterlife::SoftwareRenderer& renderer, const FrameInput& input,
+                               float cameraYaw, float worldDirectionX, float worldDirectionZ) {
+    std::vector<uint32_t>& pixels = renderer.MutablePixels();
+    const int width = renderer.Width();
+    const int height = renderer.Height();
+    const int panelWidth = std::min(410, width - 20);
+    Rect(pixels, width, height, 10, 72, panelWidth, 83, kUiPanel);
+    Rect(pixels, width, height, 10, 72, 3, 83, kUiAccent);
+
+    char line[96];
+    Text(pixels, width, height, 20, 78, "CONTROLLER DIAGNOSTICS", kUiPrimaryText, 1);
+    std::snprintf(line, sizeof(line), "PAD %d CONNECTED %d AXES %d",
+                  input.padReadResult, input.padData.connected ? 1 : 0, input.joystickAxes);
+    Text(pixels, width, height, 20, 88, line, kUiSecondaryText, 1);
+    std::snprintf(line, sizeof(line), "PAD L %03u %03u R %03u %03u",
+                  static_cast<unsigned>(input.padData.leftStick.x),
+                  static_cast<unsigned>(input.padData.leftStick.y),
+                  static_cast<unsigned>(input.padData.rightStick.x),
+                  static_cast<unsigned>(input.padData.rightStick.y));
+    Text(pixels, width, height, 20, 98, line, kUiPrimaryText, 1);
+    std::snprintf(line, sizeof(line), "SDL 0 %d 1 %d 4 %d 5 %d",
+                  input.rawAxes[0], input.rawAxes[1], input.rawAxes[4], input.rawAxes[5]);
+    Text(pixels, width, height, 20, 108, line, kUiSecondaryText, 1);
+    std::snprintf(line, sizeof(line), "MOVE X %0.2f Y %0.2f LOOK X %0.2f Y %0.2f",
+                  input.moveX, input.moveY, input.lookX, input.lookY);
+    Text(pixels, width, height, 20, 118, line, kUiPrimaryText, 1);
+    std::snprintf(line, sizeof(line), "DIR X %0.2f Z %0.2f YAW %0.2f",
+                  worldDirectionX, worldDirectionZ, cameraYaw);
+    Text(pixels, width, height, 20, 128, line, kUiSecondaryText, 1);
+    Text(pixels, width, height, 20, 138, "DEADZONE 0.17 CENTER STICKS TO CHECK DRIFT",
+         kUiSecondaryText, 1);
+}
+#endif
 
 void DrawPauseMenu(afterlife::SoftwareRenderer& renderer, int selection) {
     std::vector<uint32_t>& pixels = renderer.MutablePixels();
     const int width = renderer.Width();
     const int height = renderer.Height();
-    const int panelX = (width - 250) / 2;
-    const int panelY = (height - 116) / 2;
-    Rect(pixels, width, height, panelX, panelY, 250, 116, 0xff172029u);
-    Rect(pixels, width, height, panelX, panelY, 250, 3, 0xffc49a68u);
-    Text(pixels, width, height, panelX + 18, panelY + 17, "PAUSED", 0xfff2dec2u, 2);
-    Text(pixels, width, height, panelX + 18, panelY + 48, "OPTIONS MENU", 0xffc9d3d9u, 1);
-    const int firstY = panelY + 70;
-    const int secondY = panelY + 90;
-    if (selection == 0) Rect(pixels, width, height, panelX + 12, firstY - 3, 3, 12, 0xffffd38eu);
-    else Rect(pixels, width, height, panelX + 12, secondY - 3, 3, 12, 0xffffd38eu);
-    Text(pixels, width, height, panelX + 22, firstY, "RESUME", 0xfff2dec2u, 1);
-    Text(pixels, width, height, panelX + 22, secondY, "RESTART DISTRICT", 0xfff2dec2u, 1);
-}
+    const int panelWidth = 270;
+    const int panelHeight = 150;
+    const int panelX = (width - panelWidth) / 2;
+    const int panelY = (height - panelHeight) / 2;
 
+    Rect(pixels, width, height, panelX, panelY, panelWidth, panelHeight, kUiPanel);
+    Rect(pixels, width, height, panelX, panelY, panelWidth, 3, kUiAccent);
+    Text(pixels, width, height, panelX + 18, panelY + 14, "PAUSED", kUiPrimaryText, 2);
+    Text(pixels, width, height, panelX + 18, panelY + 34, "OPTIONS MENU", kUiSecondaryText, 1);
+
+    const int rowX = panelX + 12;
+    const int rowWidth = panelWidth - 24;
+    const int firstY = panelY + 59;
+    const int secondY = panelY + 83;
+    const int rowHeight = 19;
+    const bool resumeSelected = selection == 0;
+    Rect(pixels, width, height, rowX, firstY, rowWidth, rowHeight,
+         resumeSelected ? kUiAccent : kUiCard);
+    Rect(pixels, width, height, rowX, secondY, rowWidth, rowHeight,
+         resumeSelected ? kUiCard : kUiAccent);
+    Text(pixels, width, height, rowX + 10, firstY + 6, "RESUME",
+         resumeSelected ? kUiPrimaryText : kUiSecondaryText, 1);
+    Text(pixels, width, height, rowX + 10, secondY + 6, "RESTART DISTRICT",
+         resumeSelected ? kUiSecondaryText : kUiPrimaryText, 1);
+    Text(pixels, width, height, panelX + 18, panelY + 122,
+         "UP DOWN SELECT  X OK  O BACK", kUiSecondaryText, 1);
+}
 }  // namespace
 
 int main(int, char**) {
@@ -265,6 +350,10 @@ int main(int, char**) {
     uint64_t diagnosticsFrames = 0;
     uint64_t lastSubmitted = 0;
     uint64_t lastRasterized = 0;
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+    float diagnosticWorldDirectionX = 0.0f;
+    float diagnosticWorldDirectionZ = 0.0f;
+#endif
 
     while (true) {
         const Uint32 frameStarted = SDL_GetTicks();
@@ -295,6 +384,10 @@ int main(int, char**) {
         }
 
         const Uint32 updateStarted = SDL_GetTicks();
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+        diagnosticWorldDirectionX = 0.0f;
+        diagnosticWorldDirectionZ = 0.0f;
+#endif
         if (!paused) {
             cameraYaw += input.lookX * dt * 1.9f;
             cameraPitch = afterlife::Clamp(cameraPitch - input.lookY * dt * 0.9f, -0.08f, 0.42f);
@@ -304,6 +397,10 @@ int main(int, char**) {
             float moveZ = rightZ * input.moveX + forwardZ * input.moveY;
             const float moveAmount = sqrtf(moveX * moveX + moveZ * moveZ);
             if (moveAmount > 1.0f) { moveX /= moveAmount; moveZ /= moveAmount; }
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+            diagnosticWorldDirectionX = moveX;
+            diagnosticWorldDirectionZ = moveZ;
+#endif
             const float speed = input.run ? 4.25f : 2.35f;
             player.speed = moveAmount * speed;
             world.MovePlayer(player, {moveX * player.speed * dt, 0.0f, moveZ * player.speed * dt});
@@ -345,6 +442,10 @@ int main(int, char**) {
 
         if (now < messageUntil) DrawHud(renderer, player, world, nullptr, message, shownFps);
         else DrawHud(renderer, player, world, nearby, "", shownFps);
+#ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
+        DrawControllerDiagnostics(renderer, input, cameraYaw,
+                                  diagnosticWorldDirectionX, diagnosticWorldDirectionZ);
+#endif
         if (paused) DrawPauseMenu(renderer, pauseSelection);
 
         const Uint32 presentStarted = SDL_GetTicks();
