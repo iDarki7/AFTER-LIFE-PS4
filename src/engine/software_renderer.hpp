@@ -44,6 +44,7 @@ struct Mesh {
     std::vector<Triangle> triangles;
     Vec3 center;
     bool twoSided = false;
+    bool staticGeometry = false;
     float radius = 0.0f;
 };
 

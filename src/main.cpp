@@ -198,7 +198,8 @@ FrameInput ReadInput(SDL_Joystick* joystick, bool& previousInteract) {
 
 void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& player,
              const afterlife::CityWorld& world, const afterlife::Interactable* nearby,
-             const std::string& message, float fps, const char* rendererStatus) {
+             const std::string& message, float fps, const char* rendererStatus,
+             const char* performanceText) {
     std::vector<uint32_t>& pixels = renderer.MutablePixels();
     const int width = renderer.Width();
     const int height = renderer.Height();
@@ -212,9 +213,10 @@ void DrawHud(afterlife::SoftwareRenderer& renderer, const afterlife::Player& pla
 
     char fpsText[32];
     std::snprintf(fpsText, sizeof(fpsText), "FPS %02d", static_cast<int>(fps + 0.5f));
-    Rect(pixels, width, height, width - 86, 12, 76, 22, kUiPanel);
-    Rect(pixels, width, height, width - 86, 12, 3, 22, kUiAccent);
-    Text(pixels, width, height, width - 78, 19, fpsText, kUiPrimaryText, 1);
+    Rect(pixels, width, height, width - 142, 10, 132, 42, kUiPanel);
+    Rect(pixels, width, height, width - 142, 10, 3, 42, kUiAccent);
+    Text(pixels, width, height, width - 134, 16, fpsText, kUiPrimaryText, 1);
+    Text(pixels, width, height, width - 134, 32, performanceText, kUiSecondaryText, 1);
 
     const std::string& prompt = nearby ? nearby->label : message;
     if (!prompt.empty()) {
@@ -357,8 +359,17 @@ int main(int, char**) {
         return 4;
     }
 
+    afterlife::CityWorld world;
+    afterlife::Player player;
+    afterlife::VehicleSystem vehicles;
     afterlife::PigletRenderer gpuRenderer;
     bool useGpuRenderer = gpuRenderer.Initialize(kOutputWidth, kOutputHeight, renderer);
+    if (useGpuRenderer && !gpuRenderer.CacheStaticMeshes(world.StaticMeshes())) {
+        std::fprintf(stderr, "Static GPU cache failed; using software fallback: %s\n",
+                     gpuRenderer.FailureReason());
+        gpuRenderer.Shutdown();
+        useGpuRenderer = false;
+    }
     SDL_Window* window = nullptr;
     SDL_Surface* display = nullptr;
     SDL_Surface* frame = nullptr;
@@ -394,18 +405,16 @@ int main(int, char**) {
         std::fprintf(stderr, "Piglet GPU renderer initialized for AFTER LIFE.\n");
     }
 
-    afterlife::CityWorld world;
-    afterlife::Player player;
-    afterlife::VehicleSystem vehicles;
     const size_t softwareFramebufferBytes = static_cast<size_t>(renderer.Width()) * renderer.Height() *
                                             (sizeof(uint32_t) + sizeof(float));
     std::fprintf(stderr,
         "[AFTER-LIFE MEMORY EST] world_triangles=%zu world_geometry_bytes=%zu vehicle_geometry_bytes=%zu "
         "cpu_textures_bytes=%zu software_color_depth_bytes=%zu gpu_material_textures_est=%zu "
-        "gpu_ui_texture_est=%zu\n",
+        "gpu_static_cache_bytes=%llu gpu_static_upload_ms=%.2f gpu_timer_ext=%d\n",
         world.StaticTriangleCount(), world.GeometryStorageBytes(), vehicles.GeometryStorageBytes(),
         renderer.TextureBytes(), softwareFramebufferBytes, renderer.TextureBytes(),
-        static_cast<size_t>(kRenderWidth) * kRenderHeight * sizeof(uint32_t));
+        static_cast<unsigned long long>(gpuRenderer.StaticCacheBytes()), gpuRenderer.StaticUploadMs(),
+        useGpuRenderer && gpuRenderer.GpuTimerAvailable() ? 1 : 0);
     float vehicleCameraOrbit = 0.0f;
     float cameraYaw = 0.0f;
     float cameraPitch = 0.12f;
@@ -416,6 +425,9 @@ int main(int, char**) {
     Uint32 fpsStart = previousTicks;
     unsigned fpsFrames = 0;
     float shownFps = 0.0f;
+    float hudCpuMs = 0.0f;
+    float hudGpuMs = -1.0f;
+    Uint32 hudPerfStart = previousTicks;
     std::string message;
     Uint32 messageUntil = 0;
 
@@ -428,6 +440,13 @@ int main(int, char**) {
     double uiMilliseconds = 0.0;
     double presentMilliseconds = 0.0;
     double totalFrameMilliseconds = 0.0;
+    double gpuBatchCpuMilliseconds = 0.0;
+    double gpuSubmitCpuMilliseconds = 0.0;
+    double overlayUploadMilliseconds = 0.0;
+    uint64_t dynamicUploadBytes = 0;
+    uint64_t overlayUploadBytes = 0;
+    uint64_t gpuDrawCalls = 0;
+    double lastGpuExecutionMs = -1.0;
     uint64_t diagnosticsFrames = 0;
     uint64_t lastSubmitted = 0;
     uint64_t lastRasterized = 0;
@@ -457,6 +476,13 @@ int main(int, char**) {
                 paused = false;
             } else if (input.confirmPressed && pauseSelection == 1) {
                 world.Build();
+                if (useGpuRenderer && !gpuRenderer.CacheStaticMeshes(world.StaticMeshes())) {
+                    std::fprintf(stderr, "Static city cache refresh failed; switching to software fallback: %s\n",
+                                 gpuRenderer.FailureReason());
+                    gpuRenderer.Shutdown();
+                    useGpuRenderer = false;
+                    if (!createSoftwareDisplay()) break;
+                }
                 player = afterlife::Player{};
                 vehicles.Reset();
                 vehicleCameraOrbit = 0.0f;
@@ -549,7 +575,9 @@ int main(int, char**) {
         updateMilliseconds += PerformanceMilliseconds() - updateStarted;
         const double sceneBuildStarted = PerformanceMilliseconds();
         afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
-        std::vector<const afterlife::Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
+        std::vector<const afterlife::Mesh*> meshes;
+        if (useGpuRenderer && !world.IsInside()) meshes = world.StaticMeshes();
+        else meshes = world.VisibleMeshes(camera.position, camera.forward);
         afterlife::Player renderPlayer = player;
         afterlife::PlayerPose playerPose = afterlife::PlayerPose::Standing;
         if (vehicles.ActiveVehicleIndex() >= 0) {
@@ -581,31 +609,47 @@ int main(int, char**) {
             std::fill(renderer.MutablePixels().begin(), renderer.MutablePixels().end(), 0x00000000u);
 
         const double renderStarted = PerformanceMilliseconds();
-        if (useGpuRenderer && !gpuRenderer.RenderScene(meshes, camera)) {
+        double frameRenderCpuMs = 0.0;
+        if (useGpuRenderer && !gpuRenderer.RenderScene(meshes, camera, !world.IsInside())) {
             std::fprintf(stderr, "Piglet scene rendering failed; switching to software fallback.\n");
             gpuRenderer.Shutdown();
             useGpuRenderer = false;
             if (!createSoftwareDisplay()) break;
         }
         if (!useGpuRenderer) renderer.Render(meshes, camera);
-        renderSubmitMilliseconds += PerformanceMilliseconds() - renderStarted;
+        frameRenderCpuMs = PerformanceMilliseconds() - renderStarted;
+        renderSubmitMilliseconds += frameRenderCpuMs;
         lastSubmitted = useGpuRenderer ? gpuRenderer.TrianglesSubmitted() : renderer.TrianglesSubmitted();
         lastRasterized = useGpuRenderer ? gpuRenderer.TrianglesDrawn() : renderer.TrianglesRasterized();
+        if (useGpuRenderer) {
+            gpuBatchCpuMilliseconds += gpuRenderer.DynamicBatchMs();
+            gpuSubmitCpuMilliseconds += gpuRenderer.GlSubmitMs();
+            dynamicUploadBytes += gpuRenderer.DynamicUploadBytes();
+            gpuDrawCalls += gpuRenderer.DrawCalls();
+            if (gpuRenderer.GpuTimeValid()) lastGpuExecutionMs = gpuRenderer.LastGpuMs();
+        }
 
+        char performanceText[40];
+        if (hudGpuMs >= 0.0f)
+            std::snprintf(performanceText, sizeof(performanceText), "CPU %.1f GPU %.1f", hudCpuMs, hudGpuMs);
+        else
+            std::snprintf(performanceText, sizeof(performanceText), "CPU %.1f GPU --", hudCpuMs);
         const double uiStarted = PerformanceMilliseconds();
         auto drawUi = [&]() {
             if (now < messageUntil) {
-                DrawHud(renderer, player, world, nullptr, message, shownFps, useGpuRenderer ? "GPU" : "CPU");
+                DrawHud(renderer, player, world, nullptr, message, shownFps,
+                        useGpuRenderer ? "GPU" : "CPU", performanceText);
             } else if (vehicles.ActiveVehicleIndex() >= 0) {
                 DrawHud(renderer, player, world, nullptr, "SQUARE EXIT  R2 DRIVE  L2 BRAKE", shownFps,
-                        useGpuRenderer ? "GPU" : "CPU");
+                        useGpuRenderer ? "GPU" : "CPU", performanceText);
             } else if (nearbyVehicle >= 0) {
                 const char* name = vehicles.VehicleName(static_cast<size_t>(nearbyVehicle));
                 const std::string prompt = std::string("SQUARE DRIVE ") + name;
                 DrawHud(renderer, player, world, nullptr, prompt, shownFps,
-                        useGpuRenderer ? "GPU" : "CPU");
+                        useGpuRenderer ? "GPU" : "CPU", performanceText);
             } else {
-                DrawHud(renderer, player, world, nearby, "", shownFps, useGpuRenderer ? "GPU" : "CPU");
+                DrawHud(renderer, player, world, nearby, "", shownFps,
+                        useGpuRenderer ? "GPU" : "CPU", performanceText);
             }
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
             DrawControllerDiagnostics(renderer, controller, input, cameraYaw,
@@ -627,6 +671,9 @@ int main(int, char**) {
                 lastSubmitted = renderer.TrianglesSubmitted();
                 lastRasterized = renderer.TrianglesRasterized();
                 drawUi();
+            } else {
+                overlayUploadMilliseconds += gpuRenderer.OverlayUploadMs();
+                overlayUploadBytes += gpuRenderer.OverlayUploadBytes();
             }
         }
         if (!useGpuRenderer) {
@@ -650,15 +697,32 @@ int main(int, char**) {
             fpsFrames = 0;
             fpsStart = completed;
         }
+        if (completed - hudPerfStart >= 1000) {
+            hudCpuMs = useGpuRenderer
+                ? static_cast<float>(gpuRenderer.DynamicBatchMs() + gpuRenderer.GlSubmitMs())
+                : static_cast<float>(frameRenderCpuMs);
+            hudGpuMs = useGpuRenderer && gpuRenderer.GpuTimeValid()
+                ? static_cast<float>(gpuRenderer.LastGpuMs()) : -1.0f;
+            hudPerfStart = completed;
+        }
         if (completed - diagnosticsStart >= 3000) {
             const float frames = static_cast<float>(diagnosticsFrames);
             std::fprintf(stderr,
-                "[AFTER-LIFE PERF] backend=%s fps=%.1f frame_ms=%.2f update_ms=%.3f scene_ms=%.3f "
-                "render_submit_ms=%.3f ui_ms=%.3f present_swap_ms=%.3f triangles=%llu/%llu paused=%d vehicle=%d\n",
+                "[AFTER-LIFE PERF] backend=%s fps=%.1f frame_ms=%.2f update_cpu_ms=%.3f "
+                "scene_cpu_ms=%.3f render_cpu_ms=%.3f gpu_batch_cpu_ms=%.3f gpu_submit_cpu_ms=%.3f "
+                "gpu_last_ms=%.3f gpu_timer=%d gpu_draw_calls_avg=%.2f gpu_dynamic_kb_frame=%.2f "
+                "gpu_overlay_kb_frame=%.2f gpu_overlay_cpu_ms=%.3f ui_cpu_ms=%.3f present_swap_ms=%.3f "
+                "triangles=%llu/%llu paused=%d vehicle=%d\n",
                 useGpuRenderer ? "GPU" : "CPU", shownFps,
                 totalFrameMilliseconds / frames, updateMilliseconds / frames,
                 sceneBuildMilliseconds / frames, renderSubmitMilliseconds / frames,
-                uiMilliseconds / frames, presentMilliseconds / frames,
+                gpuBatchCpuMilliseconds / frames, gpuSubmitCpuMilliseconds / frames,
+                lastGpuExecutionMs, useGpuRenderer && gpuRenderer.GpuTimerAvailable() ? 1 : 0,
+                static_cast<double>(gpuDrawCalls) / frames,
+                static_cast<double>(dynamicUploadBytes) / frames / 1024.0,
+                static_cast<double>(overlayUploadBytes) / frames / 1024.0,
+                overlayUploadMilliseconds / frames, uiMilliseconds / frames,
+                presentMilliseconds / frames,
                 static_cast<unsigned long long>(lastSubmitted),
                 static_cast<unsigned long long>(lastRasterized), paused ? 1 : 0,
                 vehicles.ActiveVehicleIndex());
@@ -669,6 +733,12 @@ int main(int, char**) {
             uiMilliseconds = 0.0;
             presentMilliseconds = 0.0;
             totalFrameMilliseconds = 0.0;
+            gpuBatchCpuMilliseconds = 0.0;
+            gpuSubmitCpuMilliseconds = 0.0;
+            overlayUploadMilliseconds = 0.0;
+            dynamicUploadBytes = 0;
+            overlayUploadBytes = 0;
+            gpuDrawCalls = 0;
             diagnosticsFrames = 0;
         }
 

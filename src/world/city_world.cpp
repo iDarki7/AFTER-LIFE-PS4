@@ -326,6 +326,7 @@ CityWorld::CityWorld() { Build(); }
 
 void CityWorld::Build() {
     chunks_.clear();
+    staticMeshes_.clear();
     colliders_.clear();
     interiorColliders_.clear();
     interactables_.clear();
@@ -407,6 +408,12 @@ void CityWorld::Build() {
     Box(shelter, {23.8f, 0.12f, 16.9f}, {24.1f, 3.2f, 17.3f}, Material::Metal, 0.2f);
     Box(shelter, {20.5f, 3.2f, 16.9f}, {24.1f, 3.35f, 17.3f}, Material::Metal, 0.4f);
     chunks_.push_back({std::move(shelter), {22.0f, 2.1f, 17.1f}, 4.0f});
+
+    staticMeshes_.reserve(chunks_.size());
+    for (Chunk& chunk : chunks_) {
+        chunk.mesh.staticGeometry = true;
+        staticMeshes_.push_back(&chunk.mesh);
+    }
 
     BuildInterior(interior_);
     interior_.twoSided = true;

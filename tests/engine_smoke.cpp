@@ -81,6 +81,9 @@ int main() {
 
     CityWorld world;
     Player player;
+    assert(world.StaticMeshes().size() >= 20);
+    for (const Mesh* staticMesh : world.StaticMeshes())
+        assert(staticMesh && staticMesh->staticGeometry);
     const Vec3 original = player.position;
     world.MovePlayer(player, {0.0f, 0.0f, -0.5f});
     assert(DistanceSquared(original, player.position) > 0.01f);

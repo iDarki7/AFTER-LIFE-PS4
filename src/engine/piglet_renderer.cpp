@@ -1,6 +1,7 @@
 #include "piglet_renderer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -14,6 +15,15 @@ namespace afterlife {
 namespace {
 
 using Matrix = std::array<float, 16>;
+using SteadyClock = std::chrono::steady_clock;
+constexpr GLenum kTimeElapsedExt = 0x88BF;
+constexpr GLenum kQueryResultExt = 0x8866;
+constexpr GLenum kQueryResultAvailableExt = 0x8867;
+constexpr GLenum kGpuDisjointExt = 0x8FBB;
+
+double MillisecondsSince(SteadyClock::time_point start) {
+    return std::chrono::duration<double, std::milli>(SteadyClock::now() - start).count();
+}
 
 Matrix Identity() {
     Matrix value{};
@@ -351,32 +361,128 @@ bool PigletRenderer::Initialize(int outputWidth, int outputHeight,
         Shutdown();
         return false;
     }
+    const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    if (extensions && std::strstr(extensions, "GL_EXT_disjoint_timer_query")) {
+        genQueriesExt_ = reinterpret_cast<GenQueriesExt>(eglGetProcAddress("glGenQueriesEXT"));
+        deleteQueriesExt_ = reinterpret_cast<DeleteQueriesExt>(eglGetProcAddress("glDeleteQueriesEXT"));
+        beginQueryExt_ = reinterpret_cast<BeginQueryExt>(eglGetProcAddress("glBeginQueryEXT"));
+        endQueryExt_ = reinterpret_cast<EndQueryExt>(eglGetProcAddress("glEndQueryEXT"));
+        getQueryObjectivExt_ = reinterpret_cast<GetQueryObjectivExt>(eglGetProcAddress("glGetQueryObjectivEXT"));
+        getQueryObjectui64vExt_ = reinterpret_cast<GetQueryObjectui64vExt>(eglGetProcAddress("glGetQueryObjectui64vEXT"));
+        if (genQueriesExt_ && deleteQueriesExt_ && beginQueryExt_ && endQueryExt_ &&
+            getQueryObjectivExt_ && getQueryObjectui64vExt_) {
+            genQueriesExt_(static_cast<GLsizei>(gpuQueries_.size()), gpuQueries_.data());
+            gpuTimerAvailable_ = std::all_of(gpuQueries_.begin(), gpuQueries_.end(),
+                                               [](GLuint query) { return query != 0; });
+        }
+    }
     return true;
 }
 
-bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const Camera& camera) {
-    submitted_ = 0;
-    drawn_ = 0;
-    if (context_ == EGL_NO_CONTEXT || surface_ == EGL_NO_SURFACE) return false;
-
-    constexpr size_t stride = sizeof(GpuVertex);
-    for (std::vector<GpuVertex>& batch : batches_) batch.clear();
+bool PigletRenderer::CacheStaticMeshes(const std::vector<const Mesh*>& meshes) {
+    if (context_ == EGL_NO_CONTEXT || !meshes.size()) {
+        SetFailure("static scene cache requested before Piglet initialization or with no meshes");
+        return false;
+    }
+    if (staticVertexBuffer_) {
+        glDeleteBuffers(1, &staticVertexBuffer_);
+        staticVertexBuffer_ = 0;
+    }
+    staticCacheReady_ = false;
+    staticCacheBytes_ = 0;
+    staticFirst_.fill(0);
+    staticCount_.fill(0);
+    const auto started = SteadyClock::now();
+    std::array<std::vector<GpuVertex>, kMaterialCount> batches;
+    staticTriangleCount_ = 0;
     for (const Mesh* mesh : meshes) {
-        if (!mesh || !MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
+        if (!mesh || !mesh->staticGeometry) continue;
         for (const Triangle& triangle : mesh->triangles) {
-            ++submitted_;
-            if (!mesh->twoSided) {
-                if (Dot(triangle.normal, camera.position - triangle.center) <= 0.0f) continue;
-            }
             const size_t material = static_cast<size_t>(triangle.material);
             if (material >= kMaterialCount) continue;
-            for (const Vertex& vertex : triangle.v) {
-                batches_[material].push_back({vertex.position.x, vertex.position.y, vertex.position.z,
+            for (const Vertex& vertex : triangle.v)
+                batches[material].push_back({vertex.position.x, vertex.position.y, vertex.position.z,
                                              vertex.uv.x, vertex.uv.y, vertex.light});
-            }
-            ++drawn_;
+            ++staticTriangleCount_;
         }
     }
+    std::vector<GpuVertex> packed;
+    for (size_t material = 0; material < kMaterialCount; ++material) {
+        staticFirst_[material] = static_cast<GLint>(packed.size());
+        staticCount_[material] = static_cast<GLsizei>(batches[material].size());
+        packed.insert(packed.end(), batches[material].begin(), batches[material].end());
+    }
+    if (packed.empty()) {
+        SetFailure("static scene cache contains no triangles");
+        return false;
+    }
+    glGenBuffers(1, &staticVertexBuffer_);
+    if (!staticVertexBuffer_) {
+        SetFailure("could not allocate static city VBO");
+        return false;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, staticVertexBuffer_);
+    staticCacheBytes_ = packed.size() * sizeof(GpuVertex);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(staticCacheBytes_),
+                 packed.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (glGetError() != GL_NO_ERROR) {
+        SetFailure("static city VBO upload failed");
+        return false;
+    }
+    staticCacheReady_ = true;
+    staticUploadMs_ = MillisecondsSince(started);
+    return true;
+}
+
+bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const Camera& camera,
+                                 bool drawStaticWorld) {
+    submitted_ = 0;
+    drawn_ = 0;
+    drawCalls_ = 0;
+    dynamicUploadBytes_ = 0;
+    if (context_ == EGL_NO_CONTEXT || surface_ == EGL_NO_SURFACE || !staticCacheReady_) return false;
+    if (gpuTimerAvailable_) {
+        for (size_t i = 0; i < gpuQueries_.size(); ++i) {
+            if (!gpuQueryPending_[i]) continue;
+            GLint available = 0;
+            getQueryObjectivExt_(gpuQueries_[i], kQueryResultAvailableExt, &available);
+            if (available != 0) {
+                GLint disjoint = 0;
+                glGetIntegerv(kGpuDisjointExt, &disjoint);
+                if (disjoint == 0) {
+                    uint64_t nanoseconds = 0;
+                    getQueryObjectui64vExt_(gpuQueries_[i], kQueryResultExt, &nanoseconds);
+                    lastGpuMs_ = static_cast<double>(nanoseconds) / 1000000.0;
+                    gpuTimeValid_ = true;
+                } else {
+                    gpuTimeValid_ = false;
+                }
+                gpuQueryPending_[i] = false;
+            }
+        }
+    }
+
+    const auto batchStarted = SteadyClock::now();
+    constexpr size_t stride = sizeof(GpuVertex);
+    for (std::vector<GpuVertex>& batch : batches_) batch.clear();
+    uint64_t dynamicSubmitted = 0;
+    uint64_t dynamicDrawn = 0;
+    for (const Mesh* mesh : meshes) {
+        if (!mesh || mesh->staticGeometry || !MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
+        for (const Triangle& triangle : mesh->triangles) {
+            ++dynamicSubmitted;
+            if (!mesh->twoSided && Dot(triangle.normal, camera.position - triangle.center) <= 0.0f)
+                continue;
+            const size_t material = static_cast<size_t>(triangle.material);
+            if (material >= kMaterialCount) continue;
+            for (const Vertex& vertex : triangle.v)
+                batches_[material].push_back({vertex.position.x, vertex.position.y, vertex.position.z,
+                                             vertex.uv.x, vertex.uv.y, vertex.light});
+            ++dynamicDrawn;
+        }
+    }
+    dynamicBatchMs_ = MillisecondsSince(batchStarted);
 
     vertices_.clear();
     std::array<GLint, kMaterialCount> first{};
@@ -386,7 +492,11 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
         count[material] = static_cast<GLsizei>(batches_[material].size());
         vertices_.insert(vertices_.end(), batches_[material].begin(), batches_[material].end());
     }
+    dynamicUploadBytes_ = vertices_.size() * stride;
+    submitted_ = dynamicSubmitted + (drawStaticWorld ? staticTriangleCount_ : 0);
+    drawn_ = dynamicDrawn + (drawStaticWorld ? staticTriangleCount_ : 0);
 
+    const auto submitStarted = SteadyClock::now();
     glViewport(0, 0, width_, height_);
     glClearColor(117.0f / 255.0f, 143.0f / 255.0f, 160.0f / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -402,39 +512,81 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
     glUniformMatrix4fv(viewLocation_, 1, GL_FALSE, view.data());
     glUniformMatrix4fv(mvpLocation_, 1, GL_FALSE, mvp.data());
 
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices_.size() * stride),
-                 vertices_.empty() ? nullptr : vertices_.data(), GL_STREAM_DRAW);
+    if (dynamicUploadBytes_ > 0) {
+        glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(dynamicUploadBytes_),
+                     vertices_.data(), GL_STREAM_DRAW);
+    }
     glEnableVertexAttribArray(static_cast<GLuint>(positionLocation_));
     glEnableVertexAttribArray(static_cast<GLuint>(uvLocation_));
     glEnableVertexAttribArray(static_cast<GLuint>(lightLocation_));
-    glVertexAttribPointer(static_cast<GLuint>(positionLocation_), 3, GL_FLOAT, GL_FALSE,
-                          static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, x)));
-    glVertexAttribPointer(static_cast<GLuint>(uvLocation_), 2, GL_FLOAT, GL_FALSE,
-                          static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, u)));
-    glVertexAttribPointer(static_cast<GLuint>(lightLocation_), 1, GL_FLOAT, GL_FALSE,
-                          static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, light)));
-
+    auto bindLayout = [&](GLuint buffer) {
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glVertexAttribPointer(static_cast<GLuint>(positionLocation_), 3, GL_FLOAT, GL_FALSE,
+                              static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, x)));
+        glVertexAttribPointer(static_cast<GLuint>(uvLocation_), 2, GL_FLOAT, GL_FALSE,
+                              static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, u)));
+        glVertexAttribPointer(static_cast<GLuint>(lightLocation_), 1, GL_FLOAT, GL_FALSE,
+                              static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, light)));
+    };
     const size_t glassMaterial = static_cast<size_t>(Material::Glass);
-    glUniform1f(opacityLocation_, 1.0f);
-    for (size_t material = 0; material < kMaterialCount; ++material) {
-        if (material == glassMaterial || count[material] == 0) continue;
+    auto drawOpaque = [&](GLuint buffer, const std::array<GLint, kMaterialCount>& starts,
+                          const std::array<GLsizei, kMaterialCount>& counts) {
+        bool hasOpaque = false;
+        for (size_t material = 0; material < kMaterialCount; ++material)
+            hasOpaque |= material != glassMaterial && counts[material] > 0;
+        if (!hasOpaque) return;
+        bindLayout(buffer);
+        for (size_t material = 0; material < kMaterialCount; ++material) {
+            if (material == glassMaterial || counts[material] == 0) continue;
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, materialTextures_[material]);
+            glDrawArrays(GL_TRIANGLES, starts[material], counts[material]);
+            ++drawCalls_;
+        }
+    };
+    auto drawGlass = [&](GLuint buffer, const std::array<GLint, kMaterialCount>& starts,
+                         const std::array<GLsizei, kMaterialCount>& counts) {
+        if (counts[glassMaterial] == 0) return;
+        bindLayout(buffer);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, materialTextures_[material]);
-        glDrawArrays(GL_TRIANGLES, first[material], count[material]);
+        glBindTexture(GL_TEXTURE_2D, materialTextures_[glassMaterial]);
+        glDrawArrays(GL_TRIANGLES, starts[glassMaterial], counts[glassMaterial]);
+        ++drawCalls_;
+    };
+
+    int querySlot = -1;
+    if (gpuTimerAvailable_) {
+        for (size_t offset = 0; offset < gpuQueries_.size(); ++offset) {
+            const size_t candidate = (gpuQueryCursor_ + offset) % gpuQueries_.size();
+            if (!gpuQueryPending_[candidate]) {
+                querySlot = static_cast<int>(candidate);
+                gpuQueryCursor_ = (candidate + 1) % gpuQueries_.size();
+                beginQueryExt_(kTimeElapsedExt, gpuQueries_[candidate]);
+                break;
+            }
+        }
     }
-    if (count[glassMaterial] > 0) {
+    glUniform1f(opacityLocation_, 1.0f);
+    if (drawStaticWorld) drawOpaque(staticVertexBuffer_, staticFirst_, staticCount_);
+    if (dynamicUploadBytes_ > 0) drawOpaque(vertexBuffer_, first, count);
+    if ((drawStaticWorld && staticCount_[glassMaterial] > 0) || count[glassMaterial] > 0) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
         glUniform1f(opacityLocation_, 0.38f);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, materialTextures_[glassMaterial]);
-        glDrawArrays(GL_TRIANGLES, first[glassMaterial], count[glassMaterial]);
+        if (drawStaticWorld) drawGlass(staticVertexBuffer_, staticFirst_, staticCount_);
+        if (dynamicUploadBytes_ > 0) drawGlass(vertexBuffer_, first, count);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         glUniform1f(opacityLocation_, 1.0f);
     }
+    if (querySlot >= 0) {
+        endQueryExt_(kTimeElapsedExt);
+        gpuQueryPending_[static_cast<size_t>(querySlot)] = true;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glSubmitMs_ = MillisecondsSince(submitStarted);
 
     if (glGetError() != GL_NO_ERROR) {
         SetFailure("OpenGL ES scene draw returned an error");
@@ -452,12 +604,28 @@ bool PigletRenderer::PresentOverlay(const std::vector<uint32_t>& overlayPixels,
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glUniform1f(opacityLocation_, 1.0f);
-        if (!UploadRgbaTexture(overlayTexture_, overlayWidth, overlayHeight,
-                               overlayPixels.data(), !overlayTextureReady_)) {
-            SetFailure("UI overlay texture update failed");
-            return false;
+        const size_t pixelCount = static_cast<size_t>(overlayWidth) * overlayHeight;
+        const size_t overlayBytes = pixelCount * sizeof(uint32_t);
+        const bool dimensionsChanged = overlayWidth != overlayWidth_ || overlayHeight != overlayHeight_;
+        const bool pixelsChanged = !overlayTextureReady_ || dimensionsChanged ||
+            overlayCache_.size() != pixelCount ||
+            std::memcmp(overlayCache_.data(), overlayPixels.data(), overlayBytes) != 0;
+        overlayUploadBytes_ = 0;
+        overlayUploadMs_ = 0.0;
+        if (pixelsChanged) {
+            const auto uploadStarted = SteadyClock::now();
+            if (!UploadRgbaTexture(overlayTexture_, overlayWidth, overlayHeight,
+                                   overlayPixels.data(), !overlayTextureReady_ || dimensionsChanged)) {
+                SetFailure("UI overlay texture update failed");
+                return false;
+            }
+            overlayCache_.assign(overlayPixels.begin(), overlayPixels.begin() + pixelCount);
+            overlayTextureReady_ = true;
+            overlayWidth_ = overlayWidth;
+            overlayHeight_ = overlayHeight;
+            overlayUploadBytes_ = overlayBytes;
+            overlayUploadMs_ = MillisecondsSince(uploadStarted);
         }
-        overlayTextureReady_ = true;
         const GpuVertex overlay[] = {
             {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f},
             {static_cast<float>(width_), 0.0f, 0.0f, 1.0f, 1.0f, 1.0f},
@@ -496,6 +664,9 @@ void PigletRenderer::Shutdown() {
     if (context_ != EGL_NO_CONTEXT) {
         if (program_) glDeleteProgram(program_);
         if (vertexBuffer_) glDeleteBuffers(1, &vertexBuffer_);
+        if (staticVertexBuffer_) glDeleteBuffers(1, &staticVertexBuffer_);
+        if (gpuTimerAvailable_ && deleteQueriesExt_)
+            deleteQueriesExt_(static_cast<GLsizei>(gpuQueries_.size()), gpuQueries_.data());
         if (overlayTexture_) glDeleteTextures(1, &overlayTexture_);
         if (std::any_of(materialTextures_.begin(), materialTextures_.end(),
                         [](GLuint texture) { return texture != 0; }))
@@ -503,9 +674,37 @@ void PigletRenderer::Shutdown() {
     }
     program_ = 0;
     vertexBuffer_ = 0;
+    staticVertexBuffer_ = 0;
     overlayTexture_ = 0;
     materialTextures_.fill(0);
+    staticFirst_.fill(0);
+    staticCount_.fill(0);
+    overlayCache_.clear();
+    overlayWidth_ = 0;
+    overlayHeight_ = 0;
     overlayTextureReady_ = false;
+    staticCacheReady_ = false;
+    staticCacheBytes_ = 0;
+    staticTriangleCount_ = 0;
+    dynamicUploadBytes_ = 0;
+    overlayUploadBytes_ = 0;
+    drawCalls_ = 0;
+    staticUploadMs_ = 0.0;
+    dynamicBatchMs_ = 0.0;
+    glSubmitMs_ = 0.0;
+    overlayUploadMs_ = 0.0;
+    gpuQueries_.fill(0);
+    gpuQueryPending_.fill(false);
+    genQueriesExt_ = nullptr;
+    deleteQueriesExt_ = nullptr;
+    beginQueryExt_ = nullptr;
+    endQueryExt_ = nullptr;
+    getQueryObjectivExt_ = nullptr;
+    getQueryObjectui64vExt_ = nullptr;
+    gpuQueryCursor_ = 0;
+    gpuTimerAvailable_ = false;
+    gpuTimeValid_ = false;
+    lastGpuMs_ = 0.0;
     if (display_ != EGL_NO_DISPLAY) {
         if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
         if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);

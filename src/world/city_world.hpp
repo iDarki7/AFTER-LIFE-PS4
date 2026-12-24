@@ -36,6 +36,7 @@ public:
     void Build();
 
     std::vector<const Mesh*> VisibleMeshes(Vec3 cameraPosition, Vec3 forward) const;
+    const std::vector<const Mesh*>& StaticMeshes() const { return staticMeshes_; }
     Mesh BuildPlayerMesh(const Player& player) const;
     void BuildPlayerMesh(const Player& player, Mesh& reusableMesh,
                          PlayerPose pose = PlayerPose::Standing) const;
@@ -56,6 +57,7 @@ private:
         float radius;
     };
     std::vector<Chunk> chunks_;
+    std::vector<const Mesh*> staticMeshes_;
     std::vector<Collider> colliders_;
     std::vector<Collider> interiorColliders_;
     std::vector<Interactable> interactables_;
