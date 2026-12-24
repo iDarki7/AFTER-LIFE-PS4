@@ -55,6 +55,7 @@ private:
     GLint mvpLocation_ = -1;
     GLint viewLocation_ = -1;
     GLint textureLocation_ = -1;
+    GLint opacityLocation_ = -1;
     std::vector<uint8_t> rgbaUpload_;
     std::vector<GpuVertex> vertices_;
     std::array<std::vector<GpuVertex>, kMaterialCount> batches_{};

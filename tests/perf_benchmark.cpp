@@ -97,6 +97,7 @@ void RunScenario(const char* name, bool run, bool rotateCamera) {
     float yaw = 0.0f;
     float smoothX = player.position.x;
     float smoothZ = player.position.z;
+    Mesh playerMesh;
     for (int frame = 0; frame < warmupFrames + measuredFrames; ++frame) {
         const auto frameStart = Clock::now();
         const auto updateStart = Clock::now();
@@ -115,7 +116,7 @@ void RunScenario(const char* name, bool run, bool rotateCamera) {
 
         const auto meshStart = Clock::now();
         std::vector<const Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
-        Mesh playerMesh = world.BuildPlayerMesh(player);
+        world.BuildPlayerMesh(player, playerMesh);
         meshes.push_back(&playerMesh);
         for (size_t i = 0; i < 2; ++i)
             if (DistanceSquared(vehicles.GetVehicle(i).position, camera.position) < 125.0f * 125.0f)
@@ -146,11 +147,12 @@ void RunParkedVehicleScenario(const char* name, bool drawVehicles) {
     constexpr int warmupFrames = 60;
     constexpr int measuredFrames = 300;
     const Camera camera = FollowCamera(player, 0.0f, 0.12f, player.position.x, player.position.z);
+    Mesh playerMesh;
     for (int frame = 0; frame < warmupFrames + measuredFrames; ++frame) {
         const auto frameStart = Clock::now();
         const auto meshStart = Clock::now();
         std::vector<const Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
-        Mesh playerMesh = world.BuildPlayerMesh(player);
+        world.BuildPlayerMesh(player, playerMesh);
         meshes.push_back(&playerMesh);
         if (drawVehicles) {
             meshes.push_back(&vehicles.GetMesh(0));
@@ -191,6 +193,7 @@ void RunVehicleScenario(const char* name, bool motorcycle, bool turnCamera) {
     float cameraPitch = 0.12f;
     float smoothX = player.position.x;
     float smoothZ = player.position.z;
+    Mesh playerMesh;
     for (int frame = 0; frame < warmupFrames + measuredFrames; ++frame) {
         const auto frameStart = Clock::now();
         const auto updateStart = Clock::now();
@@ -209,6 +212,14 @@ void RunVehicleScenario(const char* name, bool motorcycle, bool turnCamera) {
         const auto meshStart = Clock::now();
         const Camera camera = FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
         std::vector<const Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
+        const Vehicle& vehicle = vehicles.GetVehicle(index);
+        Player renderPlayer = player;
+        renderPlayer.yaw = vehicle.yaw;
+        const PlayerPose pose = motorcycle ? PlayerPose::MotorcycleRider : PlayerPose::CarDriver;
+        renderPlayer.position = vehicle.position + RotateByGameYaw(
+            motorcycle ? Vec3{0.0f, 0.12f, 0.04f} : Vec3{-0.30f, 0.0f, -0.02f}, vehicle.yaw);
+        world.BuildPlayerMesh(renderPlayer, playerMesh, pose);
+        meshes.push_back(&playerMesh);
         for (size_t i = 0; i < 2; ++i)
             if (DistanceSquared(vehicles.GetVehicle(i).position, camera.position) < 125.0f * 125.0f)
                 meshes.push_back(&vehicles.GetMesh(i));

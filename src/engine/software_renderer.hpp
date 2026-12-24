@@ -112,15 +112,16 @@ private:
     std::vector<uint32_t> color_;
     std::vector<float> depth_;
     std::array<Texture, static_cast<size_t>(Material::Count)> textures_{};
+    std::vector<const Triangle*> transparentTriangles_;
     uint64_t submitted_ = 0;
     uint64_t rasterized_ = 0;
 
     bool LoadBmp(Texture& texture, const std::string& path);
     void DrawTriangle(const Triangle& triangle, Vec3 cameraPosition,
                       Vec3 right, Vec3 cameraUp, Vec3 forward,
-                      float focal, float centerX, float centerY);
+                      float focal, float centerX, float centerY, bool transparent);
     void Rasterize(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
-                   Material material);
+                   Material material, bool transparent);
     uint32_t Sample(Material material, float u, float v) const;
 };
 

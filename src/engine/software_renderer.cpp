@@ -32,7 +32,9 @@ uint8_t ScaleChannel(uint8_t value, float scale) {
 SoftwareRenderer::SoftwareRenderer(int width, int height)
     : width_(width), height_(height),
       color_(static_cast<size_t>(width) * height),
-      depth_(static_cast<size_t>(width) * height) {}
+      depth_(static_cast<size_t>(width) * height) {
+    transparentTriangles_.reserve(2048);
+}
 
 bool SoftwareRenderer::LoadBmp(Texture& texture, const std::string& path) {
     FILE* file = std::fopen(path.c_str(), "rb");
@@ -130,7 +132,7 @@ uint32_t SoftwareRenderer::Sample(Material material, float u, float v) const {
 
 void SoftwareRenderer::DrawTriangle(const Triangle& triangle, Vec3 cameraPosition,
                                     Vec3 right, Vec3 cameraUp, Vec3 forward,
-                                    float focal, float centerX, float centerY) {
+                                    float focal, float centerX, float centerY, bool transparent) {
     constexpr float kNear = 0.12f;
     constexpr float kFar = 250.0f;
     CameraVertex input[3];
@@ -170,11 +172,12 @@ void SoftwareRenderer::DrawTriangle(const Triangle& triangle, Vec3 cameraPositio
                         centerY - polygon[i].y * focal * inverseZ,
                         polygon[i].z, polygon[i].u, polygon[i].v, polygon[i].light};
     }
-    for (int i = 1; i < count - 1; ++i) Rasterize(projected[0], projected[i], projected[i + 1], triangle.material);
+    for (int i = 1; i < count - 1; ++i)
+        Rasterize(projected[0], projected[i], projected[i + 1], triangle.material, transparent);
 }
 
 void SoftwareRenderer::Rasterize(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
-                                 Material material) {
+                                 Material material, bool transparent) {
     ++submitted_;
     const float area = Edge(a.x, a.y, b.x, b.y, c.x, c.y);
     if (fabsf(area) < 0.0001f) return;
@@ -211,11 +214,18 @@ void SoftwareRenderer::Rasterize(const ScreenVertex& a, const ScreenVertex& b, c
             const float light = Clamp((waFloat * alq + wbFloat * blq + wc * clq) / q, 0.25f, 1.28f);
             const uint32_t texel = Sample(material, u, v);
             const float fog = Clamp((z - 40.0f) / 65.0f, 0.0f, 0.58f);
-            const uint8_t r = static_cast<uint8_t>(ScaleChannel(Channel(texel, 16), light) * (1.0f - fog) + 116 * fog);
-            const uint8_t g = static_cast<uint8_t>(ScaleChannel(Channel(texel, 8), light) * (1.0f - fog) + 139 * fog);
-            const uint8_t blue = static_cast<uint8_t>(ScaleChannel(Channel(texel, 0), light) * (1.0f - fog) + 152 * fog);
+            uint8_t r = static_cast<uint8_t>(ScaleChannel(Channel(texel, 16), light) * (1.0f - fog) + 116 * fog);
+            uint8_t g = static_cast<uint8_t>(ScaleChannel(Channel(texel, 8), light) * (1.0f - fog) + 139 * fog);
+            uint8_t blue = static_cast<uint8_t>(ScaleChannel(Channel(texel, 0), light) * (1.0f - fog) + 152 * fog);
+            if (transparent) {
+                constexpr float alpha = 0.38f;
+                const uint32_t under = color_[index];
+                r = static_cast<uint8_t>(r * alpha + Channel(under, 16) * (1.0f - alpha));
+                g = static_cast<uint8_t>(g * alpha + Channel(under, 8) * (1.0f - alpha));
+                blue = static_cast<uint8_t>(blue * alpha + Channel(under, 0) * (1.0f - alpha));
+            }
             color_[index] = Pack(r, g, blue);
-            depth_[index] = z;
+            if (!transparent) depth_[index] = z;
         }
     }
 }
@@ -232,15 +242,23 @@ void SoftwareRenderer::Render(const std::vector<const Mesh*>& meshes, const Came
     const float centerX = width_ * 0.5f;
     const float centerY = height_ * 0.5f;
 
+    transparentTriangles_.clear();
     for (const Mesh* mesh : meshes) {
-        if (!mesh) continue;
-        if (!MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
+        if (!mesh || !MeshInCameraFrustum(*mesh, camera, width_, height_)) continue;
         for (const Triangle& source : mesh->triangles) {
-            if (!mesh->twoSided) {
-                if (Dot(source.normal, camera.position - source.center) <= 0.0f) continue;
+            if (!mesh->twoSided && Dot(source.normal, camera.position - source.center) <= 0.0f)
+                continue;
+            if (source.material == Material::Glass) {
+                transparentTriangles_.push_back(&source);
+                continue;
             }
-            DrawTriangle(source, camera.position, right, cameraUp, forward, focal, centerX, centerY);
+            DrawTriangle(source, camera.position, right, cameraUp, forward, focal,
+                         centerX, centerY, false);
         }
+    }
+    for (const Triangle* glass : transparentTriangles_) {
+        DrawTriangle(*glass, camera.position, right, cameraUp, forward, focal,
+                     centerX, centerY, true);
     }
 }
 

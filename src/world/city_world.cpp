@@ -312,6 +312,14 @@ void AddPlayerSegment(Mesh& mesh, Vec3 root, float yaw, Vec3 a, Vec3 b,
     Cylinder(mesh, root + RotateByGameYaw(a, yaw), root + RotateByGameYaw(b, yaw), r0, r1, material, 9);
 }
 
+void PlayerFrontQuad(Mesh& mesh, Vec3 root, float yaw, float left, float bottom,
+                     float right, float top, float frontZ, Material material) {
+    Quad(mesh, root + RotateByGameYaw({left, bottom, frontZ}, yaw),
+         root + RotateByGameYaw({left, top, frontZ}, yaw),
+         root + RotateByGameYaw({right, top, frontZ}, yaw),
+         root + RotateByGameYaw({right, bottom, frontZ}, yaw), material);
+}
+
 }  // namespace
 
 CityWorld::CityWorld() { Build(); }
@@ -441,18 +449,39 @@ std::vector<const Mesh*> CityWorld::VisibleMeshes(Vec3 cameraPosition, Vec3 forw
 
 Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
     Mesh mesh;
+    BuildPlayerMesh(player, mesh);
+    return mesh;
+}
+
+void CityWorld::BuildPlayerMesh(const Player& player, Mesh& mesh, PlayerPose pose) const {
+    mesh.triangles.clear();
     mesh.twoSided = true;
     mesh.center = player.position + Vec3{0.0f, 0.9f, 0.0f};
     mesh.radius = 1.25f;
     const Vec3 root{player.position.x, player.position.y, player.position.z};
-    const float swing = sinf(player.gait) * 0.42f;
-    const float counter = sinf(player.gait + kPi) * 0.42f;
-    AddPlayerSegment(mesh, root, player.yaw, {-0.20f, 0.72f, 0.0f}, {-0.19f + sinf(swing) * 0.08f, 0.37f, -cosf(swing) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {-0.19f + sinf(swing) * 0.08f, 0.37f, -cosf(swing) * 0.25f}, {-0.19f + sinf(swing) * 0.11f, 0.11f, -cosf(swing) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {0.20f, 0.72f, 0.0f}, {0.19f + sinf(counter) * 0.08f, 0.37f, -cosf(counter) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {0.19f + sinf(counter) * 0.08f, 0.37f, -cosf(counter) * 0.25f}, {0.19f + sinf(counter) * 0.11f, 0.11f, -cosf(counter) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
-    AddPlayerSegment(mesh, root, player.yaw, {-0.19f, 0.12f, -0.30f}, {-0.19f, 0.10f, -0.02f}, 0.105f, 0.09f, Material::Shoes);
-    AddPlayerSegment(mesh, root, player.yaw, {0.19f, 0.12f, -0.30f}, {0.19f, 0.10f, -0.02f}, 0.105f, 0.09f, Material::Shoes);
+    const float swing = pose == PlayerPose::Standing ? sinf(player.gait) * 0.42f : 0.0f;
+    const float counter = pose == PlayerPose::Standing ? sinf(player.gait + kPi) * 0.42f : 0.0f;
+    if (pose == PlayerPose::Standing) {
+        AddPlayerSegment(mesh, root, player.yaw, {-0.20f, 0.72f, 0.0f}, {-0.19f + sinf(swing) * 0.08f, 0.37f, -cosf(swing) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
+        AddPlayerSegment(mesh, root, player.yaw, {-0.19f + sinf(swing) * 0.08f, 0.37f, -cosf(swing) * 0.25f}, {-0.19f + sinf(swing) * 0.11f, 0.11f, -cosf(swing) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
+        AddPlayerSegment(mesh, root, player.yaw, {0.20f, 0.72f, 0.0f}, {0.19f + sinf(counter) * 0.08f, 0.37f, -cosf(counter) * 0.25f}, 0.14f, 0.11f, Material::Trousers);
+        AddPlayerSegment(mesh, root, player.yaw, {0.19f + sinf(counter) * 0.08f, 0.37f, -cosf(counter) * 0.25f}, {0.19f + sinf(counter) * 0.11f, 0.11f, -cosf(counter) * 0.40f}, 0.11f, 0.075f, Material::Trousers);
+        AddPlayerSegment(mesh, root, player.yaw, {-0.19f, 0.12f, -0.30f}, {-0.19f, 0.10f, -0.02f}, 0.105f, 0.09f, Material::Shoes);
+        AddPlayerSegment(mesh, root, player.yaw, {0.19f, 0.12f, -0.30f}, {0.19f, 0.10f, -0.02f}, 0.105f, 0.09f, Material::Shoes);
+    } else {
+        for (float side : {-1.0f, 1.0f}) {
+            const Vec3 hip{side * 0.18f, 0.72f, 0.0f};
+            const Vec3 knee = pose == PlayerPose::CarDriver
+                ? Vec3{side * 0.20f, 0.62f, -0.36f} : Vec3{side * 0.36f, 0.48f, 0.28f};
+            const Vec3 ankle = pose == PlayerPose::CarDriver
+                ? Vec3{side * 0.21f, 0.34f, -0.39f} : Vec3{side * 0.32f, 0.22f, 0.20f};
+            AddPlayerSegment(mesh, root, player.yaw, hip, knee, 0.14f, 0.12f, Material::Trousers);
+            AddPlayerSegment(mesh, root, player.yaw, knee, ankle, 0.11f, 0.075f, Material::Trousers);
+            AddPlayerSegment(mesh, root, player.yaw, ankle,
+                ankle + Vec3{0.0f, -0.02f, pose == PlayerPose::CarDriver ? -0.20f : -0.12f},
+                0.10f, 0.085f, Material::Shoes);
+        }
+    }
 
     auto torsoRing = [&](float y, float rx, float rz, float zShift, Material material) {
         constexpr int sides = 12;
@@ -470,6 +499,17 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
     torsoRing(0.90f, 0.32f, 0.17f, 0.0f, Material::Shirt);
     torsoRing(1.10f, 0.37f, 0.18f, 0.0f, Material::Shirt);
     torsoRing(1.30f, 0.31f, 0.16f, 0.0f, Material::Shirt);
+    // Discrete tailoring details make the dark jacket legible at normal third-person scale.
+    PlayerFrontQuad(mesh, root, player.yaw, -0.28f, 0.69f, 0.28f, 0.75f, -0.166f, Material::Metal);
+    PlayerFrontQuad(mesh, root, player.yaw, -0.014f, 0.77f, 0.014f, 1.30f, -0.187f, Material::Metal);
+    for (float side : {-1.0f, 1.0f}) {
+        PlayerFrontQuad(mesh, root, player.yaw, side * 0.27f - 0.08f, 1.04f,
+                        side * 0.27f + 0.08f, 1.19f, -0.187f, Material::Metal);
+        Ellipsoid(mesh, root + RotateByGameYaw({side * 0.26f, 1.34f, -0.155f}, player.yaw),
+                  {0.035f, 0.045f, 0.035f}, Material::Skin, 4, 6);
+    }
+    PlayerFrontQuad(mesh, root, player.yaw, -0.10f, 1.31f, -0.015f, 1.40f, -0.15f, Material::Limestone);
+    PlayerFrontQuad(mesh, root, player.yaw, 0.015f, 1.31f, 0.10f, 1.40f, -0.15f, Material::Limestone);
     AddPlayerSegment(mesh, root, player.yaw, {0.0f, 1.30f, 0.0f}, {0.0f, 1.48f, 0.0f}, 0.105f, 0.09f, Material::Skin);
     Ellipsoid(mesh, root + RotateByGameYaw({0.0f, 1.70f, -0.015f}, player.yaw), {0.19f, 0.25f, 0.18f}, Material::Skin, 8, 12);
     Ellipsoid(mesh, root + RotateByGameYaw({0.0f, 1.84f, 0.025f}, player.yaw), {0.195f, 0.12f, 0.185f}, Material::Wood, 5, 12);
@@ -480,13 +520,37 @@ Mesh CityWorld::BuildPlayerMesh(const Player& player) const {
     for (int side : {-1, 1}) {
         const float phase = side < 0 ? swing : counter;
         const Vec3 shoulder{side * 0.32f, 1.25f, 0.0f};
-        const Vec3 elbow{side * 0.42f, 0.91f, -sinf(phase) * 0.22f};
-        const Vec3 hand{side * 0.43f, 0.63f, -sinf(phase) * 0.34f};
+        Vec3 elbow{side * 0.42f, 0.91f, -sinf(phase) * 0.22f};
+        Vec3 hand{side * 0.43f, 0.63f, -sinf(phase) * 0.34f};
+        if (pose == PlayerPose::CarDriver) {
+            elbow = {side * 0.35f, 1.04f, -0.29f};
+            hand = {side * 0.20f, 0.98f, -0.58f};
+        } else if (pose == PlayerPose::MotorcycleRider) {
+            elbow = {side * 0.39f, 1.18f, -0.36f};
+            hand = {side * 0.47f, 1.05f, -0.74f};
+        }
         AddPlayerSegment(mesh, root, player.yaw, shoulder, elbow, 0.12f, 0.095f, Material::Shirt);
         AddPlayerSegment(mesh, root, player.yaw, elbow, hand, 0.09f, 0.065f, Material::Skin);
         Ellipsoid(mesh, root + RotateByGameYaw(hand, player.yaw), {0.075f, 0.09f, 0.065f}, Material::Skin, 4, 8);
     }
-    return mesh;
+    if (pose == PlayerPose::CarDriver) {
+        // Compress the standing proportions into a seated torso while keeping the
+        // head above the beltline so it reads through the car glazing.
+        constexpr float verticalScale = 0.82f;
+        constexpr float seatRise = 0.15f;
+        for (Triangle& triangle : mesh.triangles) {
+            for (Vertex& vertex : triangle.v)
+                vertex.position.y = root.y + (vertex.position.y - root.y) * verticalScale + seatRise;
+            triangle.center = (triangle.v[0].position + triangle.v[1].position + triangle.v[2].position) / 3.0f;
+            triangle.normal = Cross(triangle.v[1].position - triangle.v[0].position,
+                                    triangle.v[2].position - triangle.v[0].position);
+        }
+        mesh.center.y = root.y + 1.0f;
+        mesh.radius = 1.35f;
+    } else if (pose == PlayerPose::MotorcycleRider) {
+        mesh.center.y = root.y + 1.05f;
+        mesh.radius = 1.35f;
+    }
 }
 
 bool CityWorld::MovePlayer(Player& player, Vec3 displacement) const {

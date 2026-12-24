@@ -28,6 +28,8 @@ struct Player {
     float speed = 0.0f;
 };
 
+enum class PlayerPose { Standing, CarDriver, MotorcycleRider };
+
 class CityWorld {
 public:
     CityWorld();
@@ -35,6 +37,8 @@ public:
 
     std::vector<const Mesh*> VisibleMeshes(Vec3 cameraPosition, Vec3 forward) const;
     Mesh BuildPlayerMesh(const Player& player) const;
+    void BuildPlayerMesh(const Player& player, Mesh& reusableMesh,
+                         PlayerPose pose = PlayerPose::Standing) const;
     bool MovePlayer(Player& player, Vec3 displacement) const;
     bool MoveVehicle(Vec3& position, Vec3 displacement, float radius) const;
     bool VehiclePositionClear(Vec3 position, float radius) const;

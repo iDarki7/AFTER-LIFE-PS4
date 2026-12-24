@@ -147,25 +147,32 @@ def wood(x, y):
 
 
 def shirt(x, y):
-    n = grain(x, y, 5, 29)
-    weave = 3 if (x + y) % 4 == 0 else 0
-    return (48 + n + weave, 65 + n + weave, 81 + n + weave)
+    # Deep navy woven jacket cloth with subtle grain and stitched panel seams.
+    n = tile_noise(x, y, 16, 29) * 3.5 + tile_noise(x, y, 4, 37) * 1.8 + grain(x, y, 3, 29)
+    weave = 2.0 if (x + y) % 4 == 0 else -0.5
+    seam = -4.0 if x % 128 < 2 else 0.0
+    return (43 + n + weave + seam, 58 + n + weave + seam,
+            75 + n + weave + seam)
 
 
 def trousers(x, y):
-    n = grain(x, y, 7, 31)
-    seam = 13 if x % 80 < 2 else 0
-    return (64 + n + seam, 73 + n + seam, 82 + n + seam)
+    # Charcoal denim-like weave with a restrained double-stitch line.
+    n = tile_noise(x, y, 16, 31) * 3.8 + tile_noise(x, y, 4, 41) * 2 + grain(x, y, 4, 31)
+    weave = 1.6 if (x - y) % 5 == 0 else 0.0
+    seam = 9 if x % 96 in (0, 1, 94, 95) else 0
+    return (59 + n + weave + seam, 66 + n + weave + seam,
+            74 + n + weave + seam)
 
 
 def shoes(x, y):
-    n = grain(x, y, 7, 33)
-    return (43 + n, 42 + n, 39 + n)
+    n = tile_noise(x, y, 16, 33) * 3 + tile_noise(x, y, 4, 43) * 1.5 + grain(x, y, 3, 33)
+    welt = 5 if y % 64 < 3 else 0
+    return (39 + n + welt, 38 + n + welt, 36 + n + welt)
 
 
 def skin(x, y):
-    n = grain(x, y, 5, 35)
-    blush = math.sin(y * 0.04) * 2
+    n = tile_noise(x, y, 16, 35) * 1.8 + tile_noise(x, y, 4, 45) * 1.1 + grain(x, y, 2, 35)
+    blush = math.sin(2 * math.pi * y / SIZE) * 1.5
     return (184 + n + blush, 127 + n + blush, 91 + n + blush)
 
 

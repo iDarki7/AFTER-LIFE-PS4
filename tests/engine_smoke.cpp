@@ -157,5 +157,62 @@ int main() {
     const uint32_t first = renderer.Pixels().front();
     for (uint32_t pixel : renderer.Pixels()) distinct += pixel != first;
     assert(distinct > 1000);
+
+    // Verify the complete avatar contributes visible pixels across camera rotations
+    // and gait poses, and that its mesh storage can be reused safely frame-to-frame.
+    Mesh reusablePlayerMesh;
+    const float viewAngles[] = {0.0f, kPi * 0.5f, kPi, kPi * 1.5f};
+    for (size_t view = 0; view < 4; ++view) {
+        player.yaw = viewAngles[view];
+        player.gait = view < 2 ? 1.1f : 10.7f;
+        camera = FollowCamera(player, viewAngles[view], 0.12f, player.position.x, player.position.z);
+        meshes = world.VisibleMeshes(camera.position, camera.forward);
+        renderer.Render(meshes, camera);
+        const std::vector<uint32_t> withoutPlayer = renderer.Pixels();
+        world.BuildPlayerMesh(player, reusablePlayerMesh);
+        assert(reusablePlayerMesh.triangles.size() > 100);
+        assert(MeshInCameraFrustum(reusablePlayerMesh, camera, renderer.Width(), renderer.Height()));
+        meshes.push_back(&reusablePlayerMesh);
+        renderer.Render(meshes, camera);
+        size_t playerPixelChanges = 0;
+        for (size_t pixel = 0; pixel < withoutPlayer.size(); ++pixel)
+            playerPixelChanges += withoutPlayer[pixel] != renderer.Pixels()[pixel];
+        assert(playerPixelChanges > 20);
+        meshes.pop_back();
+        const size_t allocatedCapacity = reusablePlayerMesh.triangles.capacity();
+        world.BuildPlayerMesh(player, reusablePlayerMesh);
+        assert(reusablePlayerMesh.triangles.capacity() == allocatedCapacity);
+    }
+
+    // A driver/rider is part of the rendered scene while a vehicle is active.
+    for (size_t vehicleIndex = 0; vehicleIndex < 2; ++vehicleIndex) {
+        VehicleSystem visibilityVehicles;
+        Player vehiclePlayer;
+        vehiclePlayer.position = visibilityVehicles.GetVehicle(vehicleIndex).position;
+        assert(visibilityVehicles.TryEnterNearest(vehiclePlayer, world));
+        const Vehicle& vehicle = visibilityVehicles.GetVehicle(vehicleIndex);
+        vehiclePlayer.yaw = vehicle.yaw;
+        camera = FollowCamera(vehiclePlayer, vehicle.yaw, 0.12f,
+                              vehicle.position.x, vehicle.position.z);
+        meshes = world.VisibleMeshes(camera.position, camera.forward);
+        meshes.push_back(&visibilityVehicles.GetMesh(vehicleIndex));
+        renderer.Render(meshes, camera);
+        const std::vector<uint32_t> withoutAvatar = renderer.Pixels();
+        Player renderedVehiclePlayer = vehiclePlayer;
+        const PlayerPose pose = vehicle.kind == VehicleKind::Car
+            ? PlayerPose::CarDriver : PlayerPose::MotorcycleRider;
+        if (pose == PlayerPose::CarDriver) {
+            renderedVehiclePlayer.position = vehicle.position + RotateByGameYaw({-0.30f, 0.0f, -0.02f}, vehicle.yaw);
+        } else {
+            renderedVehiclePlayer.position = vehicle.position + RotateByGameYaw({0.0f, 0.12f, 0.04f}, vehicle.yaw);
+        }
+        world.BuildPlayerMesh(renderedVehiclePlayer, reusablePlayerMesh, pose);
+        meshes.push_back(&reusablePlayerMesh);
+        renderer.Render(meshes, camera);
+        size_t avatarPixelChanges = 0;
+        for (size_t pixel = 0; pixel < withoutAvatar.size(); ++pixel)
+            avatarPixelChanges += withoutAvatar[pixel] != renderer.Pixels()[pixel];
+        assert(avatarPixelChanges > 20);
+    }
     return 0;
 }

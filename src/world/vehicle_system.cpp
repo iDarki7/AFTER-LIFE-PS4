@@ -206,8 +206,17 @@ void VehicleSystem::BuildMesh(const Vehicle& vehicle, Mesh& mesh) const {
         // Low-poly sedan: body, hood, cabin, glazed windows, bumpers and animated wheels.
         Box(mesh, vehicle, {-0.82f, 0.26f, -1.78f}, {0.82f, 0.78f, 1.78f}, Material::Metal);
         Box(mesh, vehicle, {-0.78f, 0.69f, -1.62f}, {0.78f, 0.96f, -0.48f}, Material::Metal);
-        Box(mesh, vehicle, {-0.68f, 0.82f, -0.55f}, {0.68f, 1.50f, 0.92f}, Material::Metal);
-        Box(mesh, vehicle, {-0.59f, 1.48f, -0.40f}, {0.59f, 1.57f, 0.78f}, Material::Metal);
+        // Open the cabin side/rear window apertures instead of hiding the driver
+        // behind a solid box; window panes are composited after opaque geometry.
+        Box(mesh, vehicle, {-0.68f, 0.78f, -0.55f}, {0.68f, 1.00f, 0.92f}, Material::Metal);
+        Box(mesh, vehicle, {-0.59f, 1.46f, -0.40f}, {0.59f, 1.57f, 0.78f}, Material::Metal);
+        for (float side : {-1.0f, 1.0f}) {
+            const float outerX = side < 0.0f ? -0.68f : 0.60f;
+            const float innerX = side < 0.0f ? -0.60f : 0.68f;
+            Box(mesh, vehicle, {outerX, 0.94f, -0.57f}, {innerX, 1.50f, -0.42f}, Material::Metal);
+            Box(mesh, vehicle, {outerX, 0.94f, 0.18f}, {innerX, 1.50f, 0.30f}, Material::Metal);
+            Box(mesh, vehicle, {outerX, 0.94f, 0.75f}, {innerX, 1.50f, 0.91f}, Material::Metal);
+        }
         Box(mesh, vehicle, {-0.77f, 0.24f, -1.91f}, {0.77f, 0.40f, -1.73f}, Material::Limestone);
         Box(mesh, vehicle, {-0.77f, 0.24f, 1.73f}, {0.77f, 0.40f, 1.91f}, Material::Limestone);
         Quad(mesh, vehicle, {-0.58f, 0.92f, -0.61f}, {-0.52f, 1.42f, -0.42f},

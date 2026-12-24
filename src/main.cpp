@@ -431,6 +431,9 @@ int main(int, char**) {
     uint64_t diagnosticsFrames = 0;
     uint64_t lastSubmitted = 0;
     uint64_t lastRasterized = 0;
+    // Persistent storage keeps the player mesh alive until both renderer paths finish
+    // the frame and reuses its triangle-vector capacity across animation updates.
+    afterlife::Mesh playerMesh;
 #ifdef AFTERLIFE_CONTROLLER_DIAGNOSTICS
     float diagnosticWorldDirectionX = 0.0f;
     float diagnosticWorldDirectionZ = 0.0f;
@@ -547,10 +550,24 @@ int main(int, char**) {
         const double sceneBuildStarted = PerformanceMilliseconds();
         afterlife::Camera camera = afterlife::FollowCamera(player, cameraYaw, cameraPitch, smoothX, smoothZ);
         std::vector<const afterlife::Mesh*> meshes = world.VisibleMeshes(camera.position, camera.forward);
-        if (vehicles.ActiveVehicleIndex() < 0) {
-            afterlife::Mesh playerMesh = world.BuildPlayerMesh(player);
-            meshes.push_back(&playerMesh);
+        afterlife::Player renderPlayer = player;
+        afterlife::PlayerPose playerPose = afterlife::PlayerPose::Standing;
+        if (vehicles.ActiveVehicleIndex() >= 0) {
+            const afterlife::Vehicle& vehicle = vehicles.GetVehicle(
+                static_cast<size_t>(vehicles.ActiveVehicleIndex()));
+            renderPlayer.yaw = vehicle.yaw;
+            if (vehicle.kind == afterlife::VehicleKind::Car) {
+                playerPose = afterlife::PlayerPose::CarDriver;
+                renderPlayer.position = vehicle.position + afterlife::RotateByGameYaw(
+                    {-0.30f, 0.0f, -0.02f}, vehicle.yaw);
+            } else {
+                playerPose = afterlife::PlayerPose::MotorcycleRider;
+                renderPlayer.position = vehicle.position + afterlife::RotateByGameYaw(
+                    {0.0f, 0.12f, 0.04f}, vehicle.yaw);
+            }
         }
+        world.BuildPlayerMesh(renderPlayer, playerMesh, playerPose);
+        meshes.push_back(&playerMesh);
         if (!world.IsInside()) {
             for (size_t i = 0; i < 2; ++i) {
                 if (afterlife::DistanceSquared(vehicles.GetVehicle(i).position, camera.position) < 125.0f * 125.0f)

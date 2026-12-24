@@ -108,6 +108,7 @@ constexpr const char* kVertexShader =
 constexpr const char* kFragmentShader =
     "precision highp float;\n"
     "uniform sampler2D u_texture;\n"
+    "uniform float u_opacity;\n"
     "varying vec2 v_uv;\n"
     "varying float v_light;\n"
     "varying float v_depth;\n"
@@ -116,7 +117,7 @@ constexpr const char* kFragmentShader =
     "  float light = clamp(v_light, 0.25, 1.28);\n"
     "  float fog = clamp((v_depth - 40.0) / 65.0, 0.0, 0.58);\n"
     "  vec3 fogColor = vec3(116.0, 139.0, 152.0) / 255.0;\n"
-    "  gl_FragColor = vec4(mix(texel.rgb * light, fogColor, fog), texel.a);\n"
+    "  gl_FragColor = vec4(mix(texel.rgb * light, fogColor, fog), texel.a * u_opacity);\n"
     "}\n";
 
 }  // namespace
@@ -274,8 +275,9 @@ bool PigletRenderer::CreateProgram() {
     mvpLocation_ = glGetUniformLocation(program_, "u_mvp");
     viewLocation_ = glGetUniformLocation(program_, "u_view");
     textureLocation_ = glGetUniformLocation(program_, "u_texture");
+    opacityLocation_ = glGetUniformLocation(program_, "u_opacity");
     if (positionLocation_ < 0 || uvLocation_ < 0 || lightLocation_ < 0 ||
-        mvpLocation_ < 0 || viewLocation_ < 0 || textureLocation_ < 0) {
+        mvpLocation_ < 0 || viewLocation_ < 0 || textureLocation_ < 0 || opacityLocation_ < 0) {
         SetFailure("required GLSL attribute or uniform is unavailable");
         return false;
     }
@@ -287,6 +289,7 @@ bool PigletRenderer::CreateProgram() {
     }
     glUseProgram(program_);
     glUniform1i(textureLocation_, 0);
+    glUniform1f(opacityLocation_, 1.0f);
     return glGetError() == GL_NO_ERROR;
 }
 
@@ -412,11 +415,25 @@ bool PigletRenderer::RenderScene(const std::vector<const Mesh*>& meshes, const C
     glVertexAttribPointer(static_cast<GLuint>(lightLocation_), 1, GL_FLOAT, GL_FALSE,
                           static_cast<GLsizei>(stride), reinterpret_cast<const void*>(offsetof(GpuVertex, light)));
 
+    const size_t glassMaterial = static_cast<size_t>(Material::Glass);
+    glUniform1f(opacityLocation_, 1.0f);
     for (size_t material = 0; material < kMaterialCount; ++material) {
-        if (count[material] == 0) continue;
+        if (material == glassMaterial || count[material] == 0) continue;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, materialTextures_[material]);
         glDrawArrays(GL_TRIANGLES, first[material], count[material]);
+    }
+    if (count[glassMaterial] > 0) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glUniform1f(opacityLocation_, 0.38f);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, materialTextures_[glassMaterial]);
+        glDrawArrays(GL_TRIANGLES, first[glassMaterial], count[glassMaterial]);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        glUniform1f(opacityLocation_, 1.0f);
     }
 
     if (glGetError() != GL_NO_ERROR) {
@@ -434,6 +451,7 @@ bool PigletRenderer::PresentOverlay(const std::vector<uint32_t>& overlayPixels,
         glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUniform1f(opacityLocation_, 1.0f);
         if (!UploadRgbaTexture(overlayTexture_, overlayWidth, overlayHeight,
                                overlayPixels.data(), !overlayTextureReady_)) {
             SetFailure("UI overlay texture update failed");
